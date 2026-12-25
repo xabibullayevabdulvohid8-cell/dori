@@ -889,12 +889,12 @@ final class BotHandler
             $payload['days'] = $days;
             $payload['times'] = is_array($payload['times'] ?? null) ? $payload['times'] : [];
             $this->setState($chatId, 'med_times', $payload);
-            $this->telegram->answerCallbackQuery($callbackId);
-            $this->telegram->editMessageText(
+            $this->telegram->editAndAnswer(
                 $chatId,
                 $messageId,
                 $this->buildTimesPrompt($payload, $lang),
-                $this->buildTimesKeyboard($payload['times'], $lang)
+                $this->buildTimesKeyboard($payload['times'], $lang),
+                $callbackId
             );
             return;
         } elseif (ctype_digit($action)) {
@@ -912,12 +912,14 @@ final class BotHandler
         $payload['days'] = $days;
         $this->setState($chatId, 'med_days', $payload);
         if ($days !== $prevDays) {
-            $this->telegram->editMessageText(
+            $this->telegram->editAndAnswer(
                 $chatId,
                 $messageId,
                 $this->buildWeekdaysPrompt($payload, $lang),
-                $this->buildWeekdaysKeyboard($days, $lang)
+                $this->buildWeekdaysKeyboard($days, $lang),
+                $callbackId
             );
+            return;
         }
         $this->telegram->answerCallbackQuery($callbackId);
     }
@@ -942,12 +944,12 @@ final class BotHandler
             $days = Support::normalizeWeekdays(is_array($payload['days'] ?? null) ? $payload['days'] : [1, 2, 3, 4, 5, 6, 7]);
             $payload['days'] = $days !== [] ? $days : [1, 2, 3, 4, 5, 6, 7];
             $this->setState($chatId, 'med_days', $payload);
-            $this->telegram->answerCallbackQuery($callbackId);
-            $this->telegram->editMessageText(
+            $this->telegram->editAndAnswer(
                 $chatId,
                 $messageId,
                 $this->buildWeekdaysPrompt($payload, $lang),
-                $this->buildWeekdaysKeyboard($payload['days'], $lang)
+                $this->buildWeekdaysKeyboard($payload['days'], $lang),
+                $callbackId
             );
             return;
         }
@@ -973,12 +975,12 @@ final class BotHandler
             }
             $payload['stock_count'] = $payload['stock_count'] ?? null;
             $this->setState($chatId, 'med_course', $payload);
-            $this->telegram->answerCallbackQuery($callbackId);
-            $this->telegram->editMessageText(
+            $this->telegram->editAndAnswer(
                 $chatId,
                 $messageId,
                 $this->buildCoursePrompt($payload, $lang),
-                $this->buildCourseKeyboard($lang)
+                $this->buildCourseKeyboard($lang),
+                $callbackId
             );
             return;
         }
@@ -991,12 +993,12 @@ final class BotHandler
                 $payload['time_page'] = $timePage;
             }
             $this->setState($chatId, 'med_times', $payload);
-            $this->telegram->answerCallbackQuery($callbackId);
-            $this->telegram->editMessageText(
+            $this->telegram->editAndAnswer(
                 $chatId,
                 $messageId,
                 $this->buildTimesPrompt($payload, $lang),
-                $this->buildTimesKeyboard($times, $lang, $timePage)
+                $this->buildTimesKeyboard($times, $lang, $timePage),
+                $callbackId
             );
             return;
         }
@@ -1021,13 +1023,13 @@ final class BotHandler
         $payload['times'] = $times;
         $payload['time_page'] = $timePage;
         $this->setState($chatId, 'med_times', $payload);
-        $this->telegram->editMessageText(
+        $this->telegram->editAndAnswer(
             $chatId,
             $messageId,
             $this->buildTimesPrompt($payload, $lang),
-            $this->buildTimesKeyboard($times, $lang, $timePage)
+            $this->buildTimesKeyboard($times, $lang, $timePage),
+            $callbackId
         );
-        $this->telegram->answerCallbackQuery($callbackId);
     }
 
     /**
@@ -2708,13 +2710,13 @@ final class BotHandler
                     $draft['time_page'] = $nextPage;
                 }
                 $this->setState($chatId, 'voice_recipe_times', $draft);
-                $this->telegram->editMessageText(
+                $this->telegram->editAndAnswer(
                     $chatId,
                     $messageId,
                     $this->buildQuickSchedulePrompt($draft, $lang),
-                    $this->buildQuickScheduleKeyboard($draft, $lang)
+                    $this->buildQuickScheduleKeyboard($draft, $lang),
+                    $callbackId
                 );
-                $this->telegram->answerCallbackQuery($callbackId);
                 return;
             }
             if ($action === 'save') {
@@ -2772,12 +2774,14 @@ final class BotHandler
 
         $this->setState($chatId, 'voice_recipe_times', $draft);
         if ($currentDays !== $prevDays || $selectedTimes !== $prevTimes) {
-            $this->telegram->editMessageText(
+            $this->telegram->editAndAnswer(
                 $chatId,
                 $messageId,
                 $this->buildQuickSchedulePrompt($draft, $lang),
-                $this->buildQuickScheduleKeyboard($draft, $lang)
+                $this->buildQuickScheduleKeyboard($draft, $lang),
+                $callbackId
             );
+            return;
         }
         $this->telegram->answerCallbackQuery($callbackId);
     }

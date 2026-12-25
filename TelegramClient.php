@@ -15,6 +15,12 @@ final class TelegramClient
     private string $apiBase;
     /** @var \CurlHandle|null */
     private $apiHandle = null;
+    /** @var \CurlMultiHandle|null */
+    private $multiHandle = null;
+    /** @var \CurlHandle|null */
+    private $multiEditHandle = null;
+    /** @var \CurlHandle|null */
+    private $multiAnswerHandle = null;
 
     public function __construct(string $botToken)
     {
@@ -28,6 +34,20 @@ final class TelegramClient
 
     public function __destruct()
     {
+        if ($this->multiHandle !== null) {
+            if ($this->multiEditHandle !== null) {
+                curl_multi_remove_handle($this->multiHandle, $this->multiEditHandle);
+                curl_close($this->multiEditHandle);
+            }
+            if ($this->multiAnswerHandle !== null) {
+                curl_multi_remove_handle($this->multiHandle, $this->multiAnswerHandle);
+                curl_close($this->multiAnswerHandle);
+            }
+            curl_multi_close($this->multiHandle);
+            $this->multiHandle = null;
+            $this->multiEditHandle = null;
+            $this->multiAnswerHandle = null;
+        }
         if ($this->apiHandle !== null) {
             curl_close($this->apiHandle);
             $this->apiHandle = null;
@@ -191,6 +211,128 @@ final class TelegramClient
                 return ['ok' => true, 'result' => []];
             }
             throw $e;
+        }
+    }
+
+    /**
+     * Fires editMessageText + answerCallbackQuery IN PARALLEL over persistent HTTP/2 keep-alive handles,
+     * cutting perceived button-tap latency nearly in half.
+     *
+     * @param array<string, mixed>|null $replyMarkup
+     */
+    public function editAndAnswer(
+        int|string $chatId,
+        int $messageId,
+        string $htmlText,
+        ?array $replyMarkup,
+        string $callbackQueryId,
+        string $answerText = '',
+        bool $showAlert = false
+    ): void {
+        if (!function_exists('curl_multi_init')) {
+            $this->editMessageText($chatId, $messageId, $htmlText, $replyMarkup);
+            $this->answerCallbackQuery($callbackQueryId, $answerText, $showAlert);
+            return;
+        }
+
+        $editPayload = [
+            'chat_id' => $chatId,
+            'message_id' => $messageId,
+            'text' => $htmlText,
+            'parse_mode' => 'HTML',
+            'disable_web_page_preview' => true,
+        ];
+        if ($replyMarkup !== null) {
+            $editPayload['reply_markup'] = $replyMarkup;
+        }
+        $ansPayload = ['callback_query_id' => $callbackQueryId];
+        if ($answerText !== '') {
+            $ansPayload['text'] = $answerText;
+            $ansPayload['show_alert'] = $showAlert;
+        }
+
+        $editJson = json_encode($editPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $ansJson = json_encode($ansPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($editJson === false || $ansJson === false) {
+            return;
+        }
+
+        if ($this->multiHandle === null) {
+            $this->multiHandle = curl_multi_init();
+            $this->multiEditHandle = curl_init();
+            $this->multiAnswerHandle = curl_init();
+        }
+        $mh = $this->multiHandle;
+        $hEdit = $this->multiEditHandle;
+        $hAns = $this->multiAnswerHandle;
+        if ($mh === false || $hEdit === false || $hAns === false) {
+            $this->editMessageText($chatId, $messageId, $htmlText, $replyMarkup);
+            $this->answerCallbackQuery($callbackQueryId, $answerText, $showAlert);
+            return;
+        }
+
+        $baseOpts = [
+            CURLOPT_POST => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json; charset=utf-8', 'Connection: keep-alive'],
+            CURLOPT_CONNECTTIMEOUT => 4,
+            CURLOPT_ENCODING => '',
+            CURLOPT_TCP_KEEPALIVE => 1,
+            CURLOPT_TCP_NODELAY => 1,
+            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+            CURLOPT_FORBID_REUSE => false,
+        ];
+        if (defined('CURL_HTTP_VERSION_2_0')) {
+            $baseOpts[CURLOPT_HTTP_VERSION] = CURL_HTTP_VERSION_2_0;
+        }
+
+        curl_setopt_array($hEdit, $baseOpts + [
+            CURLOPT_URL => $this->apiBase . 'editMessageText',
+            CURLOPT_POSTFIELDS => $editJson,
+            CURLOPT_TIMEOUT => 10,
+        ]);
+        curl_setopt_array($hAns, $baseOpts + [
+            CURLOPT_URL => $this->apiBase . 'answerCallbackQuery',
+            CURLOPT_POSTFIELDS => $ansJson,
+            CURLOPT_TIMEOUT => 6,
+        ]);
+
+        curl_multi_add_handle($mh, $hEdit);
+        curl_multi_add_handle($mh, $hAns);
+
+        $active = null;
+        do {
+            $status = curl_multi_exec($mh, $active);
+            if ($active) {
+                curl_multi_select($mh, 0.25);
+            }
+        } while ($active && $status === CURLM_OK);
+
+        $editErr = curl_errno($hEdit);
+        $editRaw = (string) curl_multi_getcontent($hEdit);
+        $ansErr = curl_errno($hAns);
+
+        curl_multi_remove_handle($mh, $hEdit);
+        curl_multi_remove_handle($mh, $hAns);
+
+        // If either handle failed on network error, reset it and fall back cleanly once to sequential retry
+        if ($editErr !== 0) {
+            curl_close($hEdit);
+            $this->multiEditHandle = curl_init();
+            $this->editMessageText($chatId, $messageId, $htmlText, $replyMarkup);
+        } else {
+            $decoded = json_decode($editRaw, true);
+            if (is_array($decoded) && empty($decoded['ok'])) {
+                $desc = (string) ($decoded['description'] ?? '');
+                if (!str_contains($desc, 'message is not modified')) {
+                    error_log('[DoriBot] editAndAnswer edit warning: ' . $desc);
+                }
+            }
+        }
+        if ($ansErr !== 0) {
+            curl_close($hAns);
+            $this->multiAnswerHandle = curl_init();
+            $this->answerCallbackQuery($callbackQueryId, $answerText, $showAlert);
         }
     }
 
