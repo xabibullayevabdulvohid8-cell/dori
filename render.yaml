@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: dori-vaqti-bot
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /api.php?route=health
+    autoDeploy: true
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false
+      - key: ADMIN_API_TOKEN
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: MINIAPP_URL
+        sync: false
+      - key: APP_TIMEZONE
+        value: Asia/Tashkent
+      - key: DB_DRIVER
+        value: sqlite
+      - key: SQLITE_PATH
+        value: storage/dori.sqlite
+      - key: PYTHON_BIN
+        value: /opt/venv/bin/python
+      - key: CORS_ALLOWED_ORIGIN
+        value: "*"

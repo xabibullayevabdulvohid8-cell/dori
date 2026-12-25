@@ -1,0 +1,10 @@
+.env
+storage/*.sqlite*
+storage/bot.lock
+storage/rx_cache.json
+storage/tts/*
+storage/tmp/*
+*.log
+admin-web/node_modules
+mobile-app/build
+

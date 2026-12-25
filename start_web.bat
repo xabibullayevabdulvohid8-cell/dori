@@ -1,0 +1,14 @@
+@echo off
+cd /d "%~dp0"
+echo Starting Dori Vaqti Web Admin & REST API on http://127.0.0.1:8080 ...
+"C:\OSPanel\modules\php\PHP_8.1\php.exe" ^
+  -d extension_dir="C:\OSPanel\modules\php\PHP_8.1\ext" ^
+  -d extension=curl ^
+  -d extension=pdo_sqlite ^
+  -d extension=pdo_mysql ^
+  -d extension=mbstring ^
+  -d extension=openssl ^
+  -d curl.cainfo="C:\OSPanel\userdata\config\cacert.pem" ^
+  -d openssl.cafile="C:\OSPanel\userdata\config\cacert.pem" ^
+  -S 127.0.0.1:8080 router.php
+pause

@@ -1,0 +1,12 @@
+# Apache / OSPanel security rules for Dori Vaqti
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^(\.env|\.git|storage|src|database|mobile-app|deploy)(/|$) - [F,L,NC]
+    RewriteRule ^(bot\.php|scheduler\.php|router\.php|README\.md|Dockerfile|docker-compose\.yml|\.dockerignore|\.gitignore|start_.*\.bat)$ - [F,L,NC]
+</IfModule>
+
+<FilesMatch "\.(env|sqlite|sqlite-wal|sqlite-shm|sql|log|bat|py|md|yml|yaml|lock)$">
+    Require all denied
+</FilesMatch>

@@ -1,0 +1,7 @@
+.env
+storage/*.sqlite*
+storage/tts/*
+storage/tmp/*
+.git
+admin-web/node_modules
+mobile-app/build
