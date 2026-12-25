@@ -280,15 +280,15 @@ final class BotHandler
     {
         $this->setState($chatId, 'med_title', []);
         $prompt = match ($lang) {
-            'ru' => "💊 <b>Добавить лекарство (1/4)</b>\n\n"
-                . "Напишите название лекарства (например: <code>Кардиомагнил</code>)\n"
-                . "или отправьте 🎙 <b>голосовое сообщение</b> (например: <i>«Во вторник Кардиомагнил утром в 9, в среду Парацетамол вечером в 8»</i>):",
-            'en' => "💊 <b>Add medicine (1/4)</b>\n\n"
-                . "Type the medicine name (e.g. <code>Aspirin</code>)\n"
-                . "or send a 🎙 <b>voice message</b> (e.g. <i>“Tuesday Aspirin morning at 9, Wednesday Vitamin D evening at 8”</i>):",
-            default => "💊 <b>Yangi dori qo‘shish (1/4)</b>\n\n"
-                . "Dori nomini yozing (masalan: <code>Kardiomagnil</code>)\n"
-                . "yoki 🎙 <b>ovozli xabar</b> yuboring (masalan: <i>«Seshanba Kardiomagnil ertalab 9 da, chorshanba Paratsetamol kechqurun 8 da»</i>):",
+            'ru' => "💊 <b>Добавить лекарство (1/3)</b>\n\n"
+                . "Напишите название лекарства (например: <code>Кардиомагнил</code>) — дни выберутся автоматически (<b>Каждый день</b>).\n"
+                . "Или отправьте сразу с днями/временем или 🎙 <b>голосом</b>!",
+            'en' => "💊 <b>Add medicine (1/3)</b>\n\n"
+                . "Type the medicine name (e.g. <code>Aspirin</code>) — days auto-select as <b>Every day</b>.\n"
+                . "Or type days/time together, or send a 🎙 <b>voice message</b>!",
+            default => "💊 <b>Yangi dori qo‘shish (1/3)</b>\n\n"
+                . "Dori nomini yozing (masalan: <code>Kardiomagnil</code>) — kunlar avtomatik <b>Har kuni</b> bo‘lib tanlanadi.\n"
+                . "Yoki kun/vaqtini birga yozing yoxud 🎙 <b>ovozli xabar</b> yuboring!",
         };
         $this->telegram->sendMessage($chatId, $prompt, $this->cancelKeyboard($lang));
     }
@@ -350,14 +350,57 @@ final class BotHandler
                     $this->telegram->sendMessage($chatId, 'Dori nomi 2 dan 180 belgigacha bo‘lishi kerak. Qaytadan yozing:');
                     return;
                 }
+                $lang = $this->userLang($user);
+                $explicitDays = $this->parseWeekdaysFromText($title);
+                $hasTimeHint = preg_match('/\d{1,2}[:.]\d{2}|(?:ertalab|tushki|tushda|kechqurun|kechki|утром|вечером|дн[её]м|morning|evening|night)/ui', $title) === 1;
+                $wordCount = count(preg_split('/\s+/u', $title) ?: []);
+
+                // Smart parse if user typed medicine + days and/or times in one message
+                if ($explicitDays !== [] || $hasTimeHint || $wordCount >= 3) {
+                    $parsed = $this->recipeParser->parse($title, $lang, false);
+                    if ($parsed['intent'] === 'add_medications' && $parsed['medications'] !== []) {
+                        $allHaveTimes = true;
+                        foreach ($parsed['medications'] as $pm) {
+                            if (empty($pm['times'])) {
+                                $allHaveTimes = false;
+                                break;
+                            }
+                        }
+                        if ($allHaveTimes) {
+                            $this->sendVoiceRecipePreview($user, [
+                                'lang' => $lang,
+                                'transcript' => $title,
+                                'medications' => $parsed['medications'],
+                            ]);
+                            return;
+                        }
+                        $first = $parsed['medications'][0];
+                        $payload['title'] = (string) ($first['title'] ?: $title);
+                        $payload['dose_text'] = (string) ($first['dose_text'] ?? '');
+                        $payload['stock_count'] = $first['stock_count'] ?? null;
+                        $payload['course_days'] = $first['course_days'] ?? null;
+                        $payload['days'] = $explicitDays !== [] ? $explicitDays : [1, 2, 3, 4, 5, 6, 7];
+                        $payload['times'] = [];
+                        $this->setState($chatId, 'med_times', $payload);
+                        $this->telegram->sendMessage(
+                            $chatId,
+                            $this->buildTimesPrompt($payload, $lang),
+                            $this->buildTimesKeyboard([], $lang)
+                        );
+                        return;
+                    }
+                }
+
+                // Default to every day automatically so user doesn't have to pick weekdays manually!
                 $payload['title'] = $title;
                 $payload['dose_text'] = '';
-                $payload['days'] = [];
-                $this->setState($chatId, 'med_days', $payload);
+                $payload['days'] = $explicitDays !== [] ? $explicitDays : [1, 2, 3, 4, 5, 6, 7];
+                $payload['times'] = [];
+                $this->setState($chatId, 'med_times', $payload);
                 $this->telegram->sendMessage(
                     $chatId,
-                    $this->buildWeekdaysPrompt($payload),
-                    $this->buildWeekdaysKeyboard([])
+                    $this->buildTimesPrompt($payload, $lang),
+                    $this->buildTimesKeyboard([], $lang)
                 );
                 return;
 
@@ -367,24 +410,40 @@ final class BotHandler
                     $this->telegram->sendMessage($chatId, 'Doza matni juda uzun (maksimum 240 belgi). Qisqaroq yozing:');
                     return;
                 }
+                $lang = $this->userLang($user);
                 $payload['dose_text'] = $dose;
-                $payload['days'] = [];
-                $this->setState($chatId, 'med_days', $payload);
-
+                $payload['days'] = [1, 2, 3, 4, 5, 6, 7];
+                $payload['times'] = [];
+                $this->setState($chatId, 'med_times', $payload);
                 $this->telegram->sendMessage(
                     $chatId,
-                    'Hafta kunlarini tanlang:',
-                    $this->cancelKeyboard()
-                );
-                $this->telegram->sendMessage(
-                    $chatId,
-                    $this->buildWeekdaysPrompt($payload),
-                    $this->buildWeekdaysKeyboard([])
+                    $this->buildTimesPrompt($payload, $lang),
+                    $this->buildTimesKeyboard([], $lang)
                 );
                 return;
 
             case 'med_days':
-                $this->telegram->sendMessage($chatId, 'Yuqoridagi tugmalardan kunlarni tanlang va «✅ Keyingi qadam» ni bosing.');
+                $lang = $this->userLang($user);
+                $typedDays = $this->parseWeekdaysFromText($text);
+                if ($typedDays !== []) {
+                    $payload['days'] = $typedDays;
+                    $payload['times'] = is_array($payload['times'] ?? null) ? $payload['times'] : [];
+                    $this->setState($chatId, 'med_times', $payload);
+                    $this->telegram->sendMessage(
+                        $chatId,
+                        $this->buildTimesPrompt($payload, $lang),
+                        $this->buildTimesKeyboard($payload['times'], $lang)
+                    );
+                    return;
+                }
+                $this->telegram->sendMessage(
+                    $chatId,
+                    match ($lang) {
+                        'ru' => 'Выберите дни кнопками выше или напишите (например: <code>каждый день</code>, <code>пн ср пт</code>):',
+                        'en' => 'Tap days above or type them (e.g. <code>every day</code>, <code>mon wed fri</code>):',
+                        default => 'Yuqoridagi tugmalardan kunlarni tanlang yoki yozing (masalan: <code>har kuni</code>, <code>dush chor jum</code>):',
+                    }
+                );
                 return;
 
             case 'med_times':
@@ -396,6 +455,7 @@ final class BotHandler
                     );
                     return;
                 }
+                $lang = $this->userLang($user);
                 $existing = is_array($payload['times'] ?? null) ? $payload['times'] : [];
                 $merged = array_values(array_unique(array_merge($existing, $parsed)));
                 sort($merged);
@@ -404,8 +464,8 @@ final class BotHandler
 
                 $this->telegram->sendMessage(
                     $chatId,
-                    $this->buildTimesPrompt($payload),
-                    $this->buildTimesKeyboard($merged)
+                    $this->buildTimesPrompt($payload, $lang),
+                    $this->buildTimesKeyboard($merged, $lang)
                 );
                 return;
 
@@ -427,18 +487,41 @@ final class BotHandler
                 return;
 
             case 'voice_recipe_times':
+                $lang = (string) ($payload['lang'] ?? $this->userLang($user));
                 $parsed = Support::parseTimesInput($text);
+                $typedDays = $this->parseWeekdaysFromText($text);
+                if ($typedDays !== []) {
+                    $meds = is_array($payload['medications'] ?? null) ? $payload['medications'] : [];
+                    foreach ($meds as &$m) {
+                        $m['weekdays'] = $typedDays;
+                    }
+                    unset($m);
+                    $payload['medications'] = $meds;
+                }
                 if ($parsed === []) {
-                    $lang = (string) ($payload['lang'] ?? 'uz');
+                    if ($typedDays !== []) {
+                        $this->setState($chatId, 'voice_recipe_times', $payload);
+                        $this->telegram->sendMessage(
+                            $chatId,
+                            $this->buildQuickSchedulePrompt($payload, $lang),
+                            $this->buildQuickScheduleKeyboard($payload, $lang)
+                        );
+                        return;
+                    }
                     $this->telegram->sendMessage(
                         $chatId,
                         $lang === 'ru'
-                            ? 'Укажите время в формате <code>09:00</code> или <code>08:30, 20:30</code> (можно и голосом):'
-                            : 'Vaqtni <code>09:00</code> yoki <code>08:30, 20:30</code> ko‘rinishida yozing (yoki ovoz bilan ayting):'
+                            ? 'Нажмите кнопки дня/времени выше или введите время (например: <code>09:00</code> или <code>08:30, 20:30</code>):'
+                            : ($lang === 'en'
+                                ? 'Tap the day/time buttons above or type times (e.g. <code>09:00</code> or <code>08:30, 20:30</code>):'
+                                : 'Yuqoridagi kun/vaqt tugmalaridan tanlang yoki vaqtni yozing (masalan: <code>09:00</code> yoki <code>08:30, 20:30</code>):')
                     );
                     return;
                 }
-                $this->attachTimesAndSendVoicePreview($user, $payload, $parsed);
+                $selected = is_array($payload['selected_times'] ?? null) ? $payload['selected_times'] : [];
+                $merged = array_values(array_unique(array_merge($selected, $parsed)));
+                sort($merged);
+                $this->attachTimesAndSendVoicePreview($user, $payload, $merged);
                 return;
 
             case 'med_stock':
@@ -590,8 +673,18 @@ final class BotHandler
             return;
         }
 
+        if (str_starts_with($data, 'vday:')) {
+            $this->handleQuickScheduleCallback($callbackId, $user, $messageId, 'day', substr($data, 5));
+            return;
+        }
+
+        if (str_starts_with($data, 'vtime:')) {
+            $this->handleQuickScheduleCallback($callbackId, $user, $messageId, 'time', substr($data, 6));
+            return;
+        }
+
         if (str_starts_with($data, 'wday:')) {
-            $this->handleWeekdayCallback($callbackId, $chatId, $messageId, substr($data, 5));
+            $this->handleWeekdayCallback($callbackId, $chatId, $messageId, substr($data, 5), $this->userLang($user));
             return;
         }
 
@@ -715,7 +808,7 @@ final class BotHandler
         $this->telegram->answerCallbackQuery($callbackId);
     }
 
-    private function handleWeekdayCallback(string $callbackId, int $chatId, int $messageId, string $action): void
+    private function handleWeekdayCallback(string $callbackId, int $chatId, int $messageId, string $action, string $lang = 'uz'): void
     {
         $state = $this->getState($chatId);
         if ($state === null || $state['step'] !== 'med_days') {
@@ -725,14 +818,23 @@ final class BotHandler
 
         $payload = $state['payload'];
         $days = Support::normalizeWeekdays(is_array($payload['days'] ?? null) ? $payload['days'] : []);
+        $prevDays = $days;
 
         if ($action === 'all') {
             $days = [1, 2, 3, 4, 5, 6, 7];
         } elseif ($action === 'workdays') {
             $days = [1, 2, 3, 4, 5];
+        } elseif ($action === 'odd') {
+            $days = [1, 3, 5];
+        } elseif ($action === 'even') {
+            $days = [2, 4, 6];
+        } elseif ($action === 'weekend') {
+            $days = [6, 7];
+        } elseif ($action === 'clear') {
+            $days = [];
         } elseif ($action === 'next') {
             if ($days === []) {
-                $this->telegram->answerCallbackQuery($callbackId, 'Kamida 1 ta kun tanlang!', true);
+                $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Выберите хотя бы 1 день!' : ($lang === 'en' ? 'Select at least 1 day!' : 'Kamida 1 ta kun tanlang!'), true);
                 return;
             }
             $payload['days'] = $days;
@@ -742,8 +844,8 @@ final class BotHandler
             $this->telegram->editMessageText(
                 $chatId,
                 $messageId,
-                $this->buildTimesPrompt($payload),
-                $this->buildTimesKeyboard($payload['times'])
+                $this->buildTimesPrompt($payload, $lang),
+                $this->buildTimesKeyboard($payload['times'], $lang)
             );
             return;
         } elseif (ctype_digit($action)) {
@@ -761,11 +863,14 @@ final class BotHandler
         $payload['days'] = $days;
         $this->setState($chatId, 'med_days', $payload);
         $this->telegram->answerCallbackQuery($callbackId);
+        if ($days === $prevDays) {
+            return;
+        }
         $this->telegram->editMessageText(
             $chatId,
             $messageId,
-            $this->buildWeekdaysPrompt($payload),
-            $this->buildWeekdaysKeyboard($days)
+            $this->buildWeekdaysPrompt($payload, $lang),
+            $this->buildWeekdaysKeyboard($days, $lang)
         );
     }
 
@@ -775,6 +880,7 @@ final class BotHandler
     private function handleTimeCallback(string $callbackId, array $user, int $messageId, string $action): void
     {
         $chatId = (int) $user['telegram_chat_id'];
+        $lang = $this->userLang($user);
         $state = $this->getState($chatId);
         if ($state === null || $state['step'] !== 'med_times') {
             $this->telegram->answerCallbackQuery($callbackId, 'Bu amal eskirgan. Qaytadan boshlang.');
@@ -784,32 +890,73 @@ final class BotHandler
         $payload = $state['payload'];
         $times = is_array($payload['times'] ?? null) ? $payload['times'] : [];
 
-        if ($action === 'save') {
-            if ($times === []) {
-                $this->telegram->answerCallbackQuery($callbackId, 'Kamida 1 ta vaqt tanlang yoki yozing!', true);
-                return;
-            }
-            $payload['times'] = $times;
-            $payload['stock_count'] = null;
-            $this->setState($chatId, 'med_course', $payload);
+        if ($action === 'days') {
+            $days = Support::normalizeWeekdays(is_array($payload['days'] ?? null) ? $payload['days'] : [1, 2, 3, 4, 5, 6, 7]);
+            $payload['days'] = $days !== [] ? $days : [1, 2, 3, 4, 5, 6, 7];
+            $this->setState($chatId, 'med_days', $payload);
             $this->telegram->answerCallbackQuery($callbackId);
             $this->telegram->editMessageText(
                 $chatId,
                 $messageId,
+                $this->buildWeekdaysPrompt($payload, $lang),
+                $this->buildWeekdaysKeyboard($payload['days'], $lang)
+            );
+            return;
+        }
+
+        if ($action === 'save') {
+            if ($times === []) {
+                $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Выберите хотя бы 1 время!' : ($lang === 'en' ? 'Select at least 1 time!' : 'Kamida 1 ta vaqt tanlang yoki yozing!'), true);
+                return;
+            }
+            $payload['times'] = $times;
+            if (empty($payload['days'])) {
+                $payload['days'] = [1, 2, 3, 4, 5, 6, 7];
+            }
+            // If course_days was already extracted from text, save directly without extra step!
+            if (!empty($payload['course_days'])) {
+                $courseDays = (int) $payload['course_days'];
+                $this->saveMedicationFromPayload($user, $payload);
+                $this->clearState($chatId);
+                $this->telegram->answerCallbackQuery($callbackId, 'Saqlandi ✅');
+                $daysCsv = implode(',', Support::normalizeWeekdays($payload['days']));
+                $summary = "✅ <b>Dori muvaffaqiyatli saqlandi!</b>\n\n"
+                    . sprintf("👤 <b>Bemor:</b> %s\n", Support::escape((string) $user['patient_name']))
+                    . sprintf("💊 <b>Dori:</b> %s\n", Support::escape((string) $payload['title']))
+                    . (!empty($payload['dose_text']) ? sprintf("📝 <b>Doza:</b> %s\n", Support::escape((string) $payload['dose_text'])) : '')
+                    . sprintf("📅 <b>Kunlar:</b> %s\n", Support::escape(Support::formatWeekdays($daysCsv, $lang)))
+                    . sprintf("⏰ <b>Vaqtlar:</b> %s", Support::escape(implode(', ', $times)))
+                    . sprintf("\n📆 <b>Kurs muddati:</b> %d kun", $courseDays);
+                $this->telegram->editMessageText($chatId, $messageId, $summary);
+                $this->telegram->sendMessage($chatId, 'Asosiy menyu:', $this->mainMenuKeyboard($lang));
+                return;
+            }
+            $payload['stock_count'] = $payload['stock_count'] ?? null;
+            $this->setState($chatId, 'med_course', $payload);
+            $this->telegram->answerCallbackQuery($callbackId);
+            $daysCsv = implode(',', Support::normalizeWeekdays($payload['days']));
+            $this->telegram->editMessageText(
+                $chatId,
+                $messageId,
                 sprintf(
-                    "📆 <b>Necha kun ichiladi? (4/4)</b>\n\n💊 <b>%s</b> • ⏰ %s",
+                    $lang === 'ru'
+                        ? "📆 <b>Сколько дней принимать? (3/3)</b>\n\n💊 <b>%s</b>\n📅 %s • ⏰ %s"
+                        : ($lang === 'en'
+                            ? "📆 <b>For how many days? (3/3)</b>\n\n💊 <b>%s</b>\n📅 %s • ⏰ %s"
+                            : "📆 <b>Necha kun ichiladi? (3/3)</b>\n\n💊 <b>%s</b>\n📅 %s • ⏰ %s"),
                     Support::escape((string) ($payload['title'] ?? '')),
+                    Support::escape(Support::formatWeekdays($daysCsv, $lang)),
                     Support::escape(implode(', ', $times))
                 ),
                 [
                     'inline_keyboard' => [
                         [
-                            ['text' => '7 kun', 'callback_data' => 'wcourse:7'],
-                            ['text' => '14 kun', 'callback_data' => 'wcourse:14'],
-                            ['text' => '30 kun', 'callback_data' => 'wcourse:30'],
+                            ['text' => $lang === 'ru' ? '7 дн.' : ($lang === 'en' ? '7 days' : '7 kun'), 'callback_data' => 'wcourse:7'],
+                            ['text' => $lang === 'ru' ? '14 дн.' : ($lang === 'en' ? '14 days' : '14 kun'), 'callback_data' => 'wcourse:14'],
+                            ['text' => $lang === 'ru' ? '30 дн.' : ($lang === 'en' ? '30 days' : '30 kun'), 'callback_data' => 'wcourse:30'],
                         ],
                         [
-                            ['text' => '♾ Doimiy (cheksiz)', 'callback_data' => 'wcourse:0'],
+                            ['text' => $lang === 'ru' ? '♾ Постоянно' : ($lang === 'en' ? '♾ Ongoing' : '♾ Doimiy (cheksiz)'), 'callback_data' => 'wcourse:0'],
                         ],
                     ],
                 ]
@@ -834,8 +981,8 @@ final class BotHandler
         $this->telegram->editMessageText(
             $chatId,
             $messageId,
-            $this->buildTimesPrompt($payload),
-            $this->buildTimesKeyboard($times)
+            $this->buildTimesPrompt($payload, $lang),
+            $this->buildTimesKeyboard($times, $lang)
         );
     }
 
@@ -1726,19 +1873,19 @@ final class BotHandler
             $draft = [
                 'lang' => $lang,
                 'transcript' => $text,
+                'from_voice' => $fromVoice,
                 'medications' => $meds,
+                'selected_times' => [],
             ];
 
             if ($missingTimes) {
                 $this->setState($chatId, 'voice_recipe_times', $draft);
-                $firstTitle = Support::escape($meds[0]['title']);
-                $prompt = $lang === 'ru'
-                    ? sprintf("🎙 <b>Вы сказали:</b> «%s»\n\n💊 Лекарство: <b>%s</b>\n⏰ Во сколько принимать? Напишите или скажите время (например: <code>09:00, 21:00</code>):", Support::escape($text), $firstTitle)
-                    : sprintf("🎙 <b>Siz aytdingiz:</b> «%s»\n\n💊 Dori: <b>%s</b>\n⏰ Qaysi vaqtlarda ichiladi? Yozing yoki ovoz bilan ayting (masalan: <code>09:00, 21:00</code>):", Support::escape($text), $firstTitle);
+                $prompt = $this->buildQuickSchedulePrompt($draft, $lang);
+                $markup = $this->buildQuickScheduleKeyboard($draft, $lang);
                 if ($replaceMessageId > 0) {
-                    $this->telegram->editMessageText($chatId, $replaceMessageId, $prompt);
+                    $this->telegram->editMessageText($chatId, $replaceMessageId, $prompt, $markup);
                 } else {
-                    $this->telegram->sendMessage($chatId, $prompt, $this->cancelKeyboard());
+                    $this->telegram->sendMessage($chatId, $prompt, $markup);
                 }
                 return true;
             }
@@ -1813,7 +1960,7 @@ final class BotHandler
                     ? sprintf('✅ <b>Saved to schedule (%d)</b>', count($savedIds))
                     : sprintf('✅ <b>Jadvalingizga saqlandi (%d ta dori)</b>', count($savedIds))),
         ];
-        if ($transcript !== '') {
+        if ($transcript !== '' && !empty($draft['from_voice'])) {
             $lines[] = sprintf('<i>🎙 «%s»</i>', Support::escape($transcript));
         }
         $lines[] = '';
@@ -2395,26 +2542,291 @@ final class BotHandler
     }
 
     /**
+     * Handles inline day category + time taps for quick typed/voice medicine entry.
+     *
+     * @param array<string, mixed> $user
+     */
+    private function handleQuickScheduleCallback(string $callbackId, array $user, int $messageId, string $kind, string $action): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $lang = $this->userLang($user);
+        $state = $this->getState($chatId);
+        if ($state === null || $state['step'] !== 'voice_recipe_times') {
+            $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Это действие устарело.' : ($lang === 'en' ? 'This action expired.' : 'Bu amal eskirgan.'));
+            return;
+        }
+
+        $draft = $state['payload'];
+        $meds = is_array($draft['medications'] ?? null) ? $draft['medications'] : [];
+        if ($meds === []) {
+            $this->telegram->answerCallbackQuery($callbackId);
+            return;
+        }
+
+        $currentDays = Support::normalizeWeekdays(is_array($meds[0]['weekdays'] ?? null) ? $meds[0]['weekdays'] : [1, 2, 3, 4, 5, 6, 7]);
+        if ($currentDays === []) {
+            $currentDays = [1, 2, 3, 4, 5, 6, 7];
+        }
+        $selectedTimes = is_array($draft['selected_times'] ?? null) ? $draft['selected_times'] : [];
+        $prevDays = $currentDays;
+        $prevTimes = $selectedTimes;
+
+        if ($kind === 'day') {
+            if ($action === 'all') {
+                $currentDays = [1, 2, 3, 4, 5, 6, 7];
+            } elseif ($action === 'workdays') {
+                $currentDays = [1, 2, 3, 4, 5];
+            } elseif ($action === 'odd') {
+                $currentDays = [1, 3, 5];
+            } elseif ($action === 'even') {
+                $currentDays = [2, 4, 6];
+            } elseif ($action === 'weekend') {
+                $currentDays = [6, 7];
+            } elseif (ctype_digit($action)) {
+                $d = (int) $action;
+                if ($d >= 1 && $d <= 7) {
+                    if ($currentDays === [1, 2, 3, 4, 5, 6, 7]) {
+                        $currentDays = [$d];
+                    } elseif (in_array($d, $currentDays, true)) {
+                        $next = array_values(array_diff($currentDays, [$d]));
+                        $currentDays = $next !== [] ? $next : [1, 2, 3, 4, 5, 6, 7];
+                    } else {
+                        $currentDays[] = $d;
+                        $currentDays = Support::normalizeWeekdays($currentDays);
+                    }
+                }
+            }
+            foreach ($meds as &$m) {
+                $m['weekdays'] = $currentDays;
+            }
+            unset($m);
+            $draft['medications'] = $meds;
+        } elseif ($kind === 'time') {
+            if ($action === 'save') {
+                if ($selectedTimes === []) {
+                    $this->telegram->answerCallbackQuery(
+                        $callbackId,
+                        $lang === 'ru' ? 'Выберите хотя бы 1 время!' : ($lang === 'en' ? 'Select at least 1 time!' : 'Kamida 1 ta vaqt tanlang!'),
+                        true
+                    );
+                    return;
+                }
+                $this->telegram->answerCallbackQuery($callbackId, 'Saqlandi ✅');
+                $this->attachTimesAndSendVoicePreview($user, $draft, $selectedTimes, $messageId);
+                return;
+            }
+            if ($action === 'clear') {
+                $selectedTimes = [];
+            } elseif (preg_match('/^\d{2}:\d{2}$/', $action)) {
+                if (in_array($action, $selectedTimes, true)) {
+                    $selectedTimes = array_values(array_diff($selectedTimes, [$action]));
+                } else {
+                    $selectedTimes[] = $action;
+                    sort($selectedTimes);
+                }
+            }
+            $draft['selected_times'] = $selectedTimes;
+        }
+
+        $this->setState($chatId, 'voice_recipe_times', $draft);
+        $this->telegram->answerCallbackQuery($callbackId);
+        if ($currentDays === $prevDays && $selectedTimes === $prevTimes) {
+            return;
+        }
+        $this->telegram->editMessageText(
+            $chatId,
+            $messageId,
+            $this->buildQuickSchedulePrompt($draft, $lang),
+            $this->buildQuickScheduleKeyboard($draft, $lang)
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $draft
+     */
+    private function buildQuickSchedulePrompt(array $draft, string $lang = 'uz'): string
+    {
+        $meds = is_array($draft['medications'] ?? null) ? $draft['medications'] : [];
+        $firstTitle = Support::escape((string) ($meds[0]['title'] ?? 'Dori'));
+        $transcript = (string) ($draft['transcript'] ?? '');
+        $fromVoice = !empty($draft['from_voice']);
+        $days = Support::normalizeWeekdays(is_array($meds[0]['weekdays'] ?? null) ? $meds[0]['weekdays'] : [1, 2, 3, 4, 5, 6, 7]);
+        if ($days === []) {
+            $days = [1, 2, 3, 4, 5, 6, 7];
+        }
+        $daysLabel = Support::formatWeekdays(implode(',', $days), $lang);
+        $times = is_array($draft['selected_times'] ?? null) ? $draft['selected_times'] : [];
+        $timesText = $times === []
+            ? match ($lang) {
+                'ru' => 'Не выбрано',
+                'en' => 'Not selected',
+                default => 'Hali tanlanmagan',
+            }
+            : implode(', ', $times);
+
+        $header = ($fromVoice && $transcript !== '')
+            ? sprintf("🎙 <i>«%s»</i>\n\n", Support::escape($transcript))
+            : '';
+
+        return $header . match ($lang) {
+            'ru' => "💊 Лекарство: <b>{$firstTitle}</b>\n"
+                . "📅 Дни: <b>" . Support::escape($daysLabel) . "</b>\n"
+                . "⏰ Время: <b>" . Support::escape($timesText) . "</b>\n\n"
+                . 'Выберите категорию дней и время (или напишите: <code>09:00, 21:00</code>):',
+            'en' => "💊 Medicine: <b>{$firstTitle}</b>\n"
+                . "📅 Days: <b>" . Support::escape($daysLabel) . "</b>\n"
+                . "⏰ Time: <b>" . Support::escape($timesText) . "</b>\n\n"
+                . 'Pick a day category and time (or type: <code>09:00, 21:00</code>):',
+            default => "💊 Dori: <b>{$firstTitle}</b>\n"
+                . "📅 Kunlar: <b>" . Support::escape($daysLabel) . "</b>\n"
+                . "⏰ Vaqtlar: <b>" . Support::escape($timesText) . "</b>\n\n"
+                . 'Kun kategoriyasini va vaqtni tanlang (yoki yozing: <code>09:00, 21:00</code>):',
+        };
+    }
+
+    /**
+     * @param array<string, mixed> $draft
+     * @return array<string, mixed>
+     */
+    private function buildQuickScheduleKeyboard(array $draft, string $lang = 'uz'): array
+    {
+        $meds = is_array($draft['medications'] ?? null) ? $draft['medications'] : [];
+        $days = Support::normalizeWeekdays(is_array($meds[0]['weekdays'] ?? null) ? $meds[0]['weekdays'] : [1, 2, 3, 4, 5, 6, 7]);
+        if ($days === []) {
+            $days = [1, 2, 3, 4, 5, 6, 7];
+        }
+        $times = is_array($draft['selected_times'] ?? null) ? $draft['selected_times'] : [];
+
+        $isAll = $days === [1, 2, 3, 4, 5, 6, 7];
+        $isWork = $days === [1, 2, 3, 4, 5];
+        $isOdd = $days === [1, 3, 5];
+        $isEven = $days === [2, 4, 6];
+        $isWeekend = $days === [6, 7];
+        $isCustom = !$isAll && !$isWork && !$isOdd && !$isEven && !$isWeekend;
+
+        $shortDays = match ($lang) {
+            'ru' => [1 => 'Пн', 2 => 'Вт', 3 => 'Ср', 4 => 'Чт', 5 => 'Пт', 6 => 'Сб', 7 => 'Вс'],
+            'en' => [1 => 'Mo', 2 => 'Tu', 3 => 'We', 4 => 'Th', 5 => 'Fr', 6 => 'Sa', 7 => 'Su'],
+            default => [1 => 'Du', 2 => 'Se', 3 => 'Ch', 4 => 'Pa', 5 => 'Ju', 6 => 'Sh', 7 => 'Ya'],
+        };
+        $dayRow = [];
+        foreach ($shortDays as $d => $label) {
+            $mark = ($isCustom && in_array($d, $days, true)) ? '✓' : '';
+            $dayRow[] = ['text' => $mark . $label, 'callback_data' => 'vday:' . $d];
+        }
+
+        $tBtn = static function (string $t) use ($times): array {
+            return ['text' => (in_array($t, $times, true) ? '✅ ' : '') . $t, 'callback_data' => 'vtime:' . $t];
+        };
+
+        $rows = [
+            [
+                ['text' => ($isAll ? '✅ ' : '') . ($lang === 'ru' ? 'Каждый день' : ($lang === 'en' ? 'Every day' : 'Har kuni')), 'callback_data' => 'vday:all'],
+                ['text' => ($isWork ? '✅ ' : '') . ($lang === 'ru' ? 'Пн–Пт' : ($lang === 'en' ? 'Mon–Fri' : 'Dush–Jum')), 'callback_data' => 'vday:workdays'],
+            ],
+            [
+                ['text' => ($isOdd ? '✅ ' : '') . ($lang === 'ru' ? 'Нечёт' : ($lang === 'en' ? 'Odd' : 'Toq kunlar')), 'callback_data' => 'vday:odd'],
+                ['text' => ($isEven ? '✅ ' : '') . ($lang === 'ru' ? 'Чёт' : ($lang === 'en' ? 'Even' : 'Juft kunlar')), 'callback_data' => 'vday:even'],
+                ['text' => ($isWeekend ? '✅ ' : '') . ($lang === 'ru' ? 'Выходн.' : ($lang === 'en' ? 'Weekend' : 'Dam olish')), 'callback_data' => 'vday:weekend'],
+            ],
+            $dayRow,
+            [$tBtn('08:00'), $tBtn('09:00'), $tBtn('12:00')],
+            [$tBtn('18:00'), $tBtn('20:00'), $tBtn('21:00')],
+        ];
+
+        $footer = [];
+        if ($times !== []) {
+            $footer[] = ['text' => $lang === 'ru' ? '🧹 Сбросить' : ($lang === 'en' ? '🧹 Clear' : '🧹 Tozalash'), 'callback_data' => 'vtime:clear'];
+        }
+        $footer[] = ['text' => $lang === 'ru' ? '✅ Сохранить' : ($lang === 'en' ? '✅ Save' : '✅ Saqlash'), 'callback_data' => 'vtime:save'];
+        $rows[] = $footer;
+
+        return ['inline_keyboard' => $rows];
+    }
+
+    /**
+     * Parses explicit weekdays or schedule presets from free text (UZ/RU/EN).
+     * Returns empty array when no weekday is explicitly mentioned.
+     *
+     * @return array<int, int>
+     */
+    private function parseWeekdaysFromText(string $text): array
+    {
+        $lower = mb_strtolower(trim($text), 'UTF-8');
+        if ($lower === '') {
+            return [];
+        }
+        if (preg_match('/(?:^|[^\p{L}])(?:har\s+kuni|kundalik|каждый\s+день|ежедневно|every\s*day|daily)(?=[^\p{L}]|$)/u', $lower) === 1) {
+            return [1, 2, 3, 4, 5, 6, 7];
+        }
+        if (preg_match('/(?:^|[^\p{L}])(?:dam\s+olish|shan\s*[-–]\s*yak|выходн\w*|сб\s*[-–]\s*вс|weekends?|sat\s*[-–]\s*sun)(?=[^\p{L}]|$)/u', $lower) === 1) {
+            return [6, 7];
+        }
+        if (preg_match('/(?:^|[^\p{L}])(?:ish\s+kun\w*|dush\s*[-–]\s*jum|будни|пн\s*[-–]\s*пт|weekdays?|mon\s*[-–]\s*fri)(?=[^\p{L}]|$)/u', $lower) === 1) {
+            return [1, 2, 3, 4, 5];
+        }
+        if (preg_match('/(?:^|[^\p{L}])(?:toq(?:\s+kun\w*)?|неч[её]т\w*|odd(?:\s+days?)?)(?=[^\p{L}]|$)/u', $lower) === 1) {
+            return [1, 3, 5];
+        }
+        if (preg_match('/(?:^|[^\p{L}])(?:juft(?:\s+kun\w*)?|ч[её]т\w*|even(?:\s+days?)?)(?=[^\p{L}]|$)/u', $lower) === 1) {
+            return [2, 4, 6];
+        }
+
+        $patterns = [
+            1 => '/(?:^|[^\p{L}])(?:dush[ao]n(?:ba|cha|ga)|dushamba|dush|понедельник\w*|пн|monday|mon)(?=[^\p{L}]|$)/u',
+            2 => '/(?:^|[^\p{L}])(?:sey?shan(?:ba|cha|ga)|seshamba|sesh|вторник\w*|вт|tuesday|tue)(?=[^\p{L}]|$)/u',
+            3 => '/(?:^|[^\p{L}])(?:chorshan(?:ba|cha|ga)|chorshamba|chor|сред[ауы]|ср|wednesday|wed)(?=[^\p{L}]|$)/u',
+            4 => '/(?:^|[^\p{L}])(?:payshan(?:ba|cha|ga)|payshamba|pay|четверг\w*|чт|thursday|thu)(?=[^\p{L}]|$)/u',
+            5 => '/(?:^|[^\p{L}])(?:juma|jum|пятниц\w*|пт|friday|fri)(?=[^\p{L}]|$)/u',
+            6 => '/(?:^|[^\p{L}])(?:shan(?:ba|cha|ga)|shan|суббот\w*|сб|saturday|sat)(?=[^\p{L}]|$)/u',
+            7 => '/(?:^|[^\p{L}])(?:yakshan(?:ba|cha|ga)|yakshamba|yak|воскресень\w*|вс|sunday|sun)(?=[^\p{L}]|$)/u',
+        ];
+        $found = [];
+        foreach ($patterns as $iso => $regex) {
+            if (preg_match($regex, $lower) === 1) {
+                $found[] = $iso;
+            }
+        }
+        return Support::normalizeWeekdays($found);
+    }
+
+    /**
      * @param array<string, mixed> $payload
      */
-    private function buildWeekdaysPrompt(array $payload): string
+    private function buildWeekdaysPrompt(array $payload, string $lang = 'uz'): string
     {
         $days = Support::normalizeWeekdays($payload['days'] ?? []);
-        $selectedText = $days === [] ? 'Hali tanlanmagan' : Support::formatWeekdays(implode(',', $days));
+        $selectedText = $days === []
+            ? match ($lang) {
+                'ru' => 'Не выбрано',
+                'en' => 'Not selected',
+                default => 'Hali tanlanmagan',
+            }
+            : Support::formatWeekdays(implode(',', $days), $lang);
 
-        return "📅 <b>Qaysi kunlari ichiladi? (2/4)</b>\n\n"
-            . sprintf("💊 Dori: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
-            . sprintf("✅ Tanlangan: <b>%s</b>\n\n", Support::escape($selectedText))
-            . 'Hafta kunlarini belgilang va <b>«✅ Keyingi qadam»</b> ni bosing:';
+        return match ($lang) {
+            'ru' => "📅 <b>Выберите дни приёма</b>\n\n"
+                . sprintf("💊 Лекарство: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
+                . sprintf("✅ Выбрано: <b>%s</b>\n\n", Support::escape($selectedText))
+                . 'Нажмите кнопки ниже или напишите дни (например: <code>пн ср пт</code>):',
+            'en' => "📅 <b>Choose days</b>\n\n"
+                . sprintf("💊 Medicine: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
+                . sprintf("✅ Selected: <b>%s</b>\n\n", Support::escape($selectedText))
+                . 'Tap buttons below or type days (e.g. <code>mon wed fri</code>):',
+            default => "📅 <b>Kunlarni tanlang</b>\n\n"
+                . sprintf("💊 Dori: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
+                . sprintf("✅ Tanlangan: <b>%s</b>\n\n", Support::escape($selectedText))
+                . 'Tugmalardan belgilang yoki yozing (masalan: <code>dush chor jum</code>):',
+        };
     }
 
     /**
      * @param array<int, int> $selectedDays
      * @return array<string, mixed>
      */
-    private function buildWeekdaysKeyboard(array $selectedDays): array
+    private function buildWeekdaysKeyboard(array $selectedDays, string $lang = 'uz'): array
     {
-        $labels = Support::weekdayLabels();
+        $labels = Support::weekdayLabels($lang);
         $btn = static function (int $d) use ($labels, $selectedDays): array {
             $prefix = in_array($d, $selectedDays, true) ? '✅ ' : '';
             return ['text' => $prefix . $labels[$d], 'callback_data' => 'wday:' . $d];
@@ -2426,11 +2838,19 @@ final class BotHandler
                 [$btn(4), $btn(5), $btn(6)],
                 [$btn(7)],
                 [
-                    ['text' => '📅 Har kuni', 'callback_data' => 'wday:all'],
-                    ['text' => '📆 Dush–Jum', 'callback_data' => 'wday:workdays'],
+                    ['text' => $lang === 'ru' ? '📅 Каждый день' : ($lang === 'en' ? '📅 Every day' : '📅 Har kuni'), 'callback_data' => 'wday:all'],
+                    ['text' => $lang === 'ru' ? '📆 Пн–Пт' : ($lang === 'en' ? '📆 Mon–Fri' : '📆 Dush–Jum'), 'callback_data' => 'wday:workdays'],
                 ],
                 [
-                    ['text' => '✅ Keyingi qadam (vaqtlar)', 'callback_data' => 'wday:next'],
+                    ['text' => $lang === 'ru' ? 'Нечёт (Пн,Ср,Пт)' : ($lang === 'en' ? 'Odd (M,W,F)' : 'Toq (Du,Ch,Ju)'), 'callback_data' => 'wday:odd'],
+                    ['text' => $lang === 'ru' ? 'Чёт (Вт,Чт,Сб)' : ($lang === 'en' ? 'Even (T,T,S)' : 'Juft (Se,Pa,Sh)'), 'callback_data' => 'wday:even'],
+                ],
+                [
+                    ['text' => $lang === 'ru' ? '🌴 Выходные (Сб,Вс)' : ($lang === 'en' ? '🌴 Weekends (S,S)' : '🌴 Dam olish (Sh,Ya)'), 'callback_data' => 'wday:weekend'],
+                ],
+                [
+                    ['text' => $lang === 'ru' ? '🧹 Сбросить' : ($lang === 'en' ? '🧹 Clear' : '🧹 Tozalash'), 'callback_data' => 'wday:clear'],
+                    ['text' => $lang === 'ru' ? '✅ Готово' : ($lang === 'en' ? '✅ Done' : '✅ Tayyor'), 'callback_data' => 'wday:next'],
                 ],
             ],
         ];
@@ -2439,25 +2859,47 @@ final class BotHandler
     /**
      * @param array<string, mixed> $payload
      */
-    private function buildTimesPrompt(array $payload): string
+    private function buildTimesPrompt(array $payload, string $lang = 'uz'): string
     {
         $times = is_array($payload['times'] ?? null) ? $payload['times'] : [];
-        $timesText = $times === [] ? 'Hali tanlanmagan' : implode(', ', $times);
-        $daysCsv = implode(',', Support::normalizeWeekdays($payload['days'] ?? []));
+        $timesText = $times === []
+            ? match ($lang) {
+                'ru' => 'Не выбрано',
+                'en' => 'Not selected',
+                default => 'Hali tanlanmagan',
+            }
+            : implode(', ', $times);
+        $days = Support::normalizeWeekdays($payload['days'] ?? [1, 2, 3, 4, 5, 6, 7]);
+        $daysCsv = implode(',', $days !== [] ? $days : [1, 2, 3, 4, 5, 6, 7]);
+        $daysLabel = Support::formatWeekdays($daysCsv, $lang);
 
-        return "⏰ <b>Qaysi soatlarda ichiladi? (3/4)</b>\n\n"
-            . sprintf("💊 Dori: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
-            . sprintf("📅 Kunlar: <b>%s</b>\n", Support::escape(Support::formatWeekdays($daysCsv)))
-            . sprintf("⏰ Tanlangan vaqtlar: <b>%s</b>\n\n", Support::escape($timesText))
-            . "Pastdagi vaqtlardan tanlang yoki o‘zingiz yozib yuboring (masalan: <code>08:30</code> yoki <code>09:00, 21:00</code>).\n"
-            . 'So‘ngra <b>«➡️ Keyingi»</b> tugmasini bosing:';
+        return match ($lang) {
+            'ru' => "⏰ <b>Во сколько принимать? (2/3)</b>\n\n"
+                . sprintf("💊 Лекарство: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
+                . sprintf("📅 Дни: <b>%s</b>\n", Support::escape($daysLabel))
+                . sprintf("⏰ Время: <b>%s</b>\n\n", Support::escape($timesText))
+                . "Выберите время ниже или напишите сами (например: <code>08:30</code> или <code>09:00, 21:00</code>).\n"
+                . 'Затем нажмите <b>«➡️ Далее»</b>:',
+            'en' => "⏰ <b>What time to take it? (2/3)</b>\n\n"
+                . sprintf("💊 Medicine: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
+                . sprintf("📅 Days: <b>%s</b>\n", Support::escape($daysLabel))
+                . sprintf("⏰ Times: <b>%s</b>\n\n", Support::escape($timesText))
+                . "Pick times below or type them (e.g. <code>08:30</code> or <code>09:00, 21:00</code>).\n"
+                . 'Then tap <b>“➡️ Next”</b>:',
+            default => "⏰ <b>Qaysi soatlarda ichiladi? (2/3)</b>\n\n"
+                . sprintf("💊 Dori: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
+                . sprintf("📅 Kunlar: <b>%s</b>\n", Support::escape($daysLabel))
+                . sprintf("⏰ Tanlangan vaqtlar: <b>%s</b>\n\n", Support::escape($timesText))
+                . "Pastdagi vaqtlardan tanlang yoki o‘zingiz yozib yuboring (masalan: <code>08:30</code> yoki <code>09:00, 21:00</code>).\n"
+                . 'So‘ngra <b>«➡️ Keyingi»</b> tugmasini bosing:',
+        };
     }
 
     /**
      * @param array<int, string> $selectedTimes
      * @return array<string, mixed>
      */
-    private function buildTimesKeyboard(array $selectedTimes): array
+    private function buildTimesKeyboard(array $selectedTimes, string $lang = 'uz'): array
     {
         $rows = [];
         $chunk = [];
@@ -2474,8 +2916,12 @@ final class BotHandler
         }
 
         $rows[] = [
-            ['text' => '🧹 Tozalash', 'callback_data' => 'wtime:clear'],
-            ['text' => '➡️ Keyingi', 'callback_data' => 'wtime:save'],
+            ['text' => $lang === 'ru' ? '📅 Изменить дни' : ($lang === 'en' ? '📅 Change days' : '📅 Kunlarni o‘zgartirish'), 'callback_data' => 'wtime:days'],
+        ];
+
+        $rows[] = [
+            ['text' => $lang === 'ru' ? '🧹 Сбросить' : ($lang === 'en' ? '🧹 Clear' : '🧹 Tozalash'), 'callback_data' => 'wtime:clear'],
+            ['text' => $lang === 'ru' ? '➡️ Далее' : ($lang === 'en' ? '➡️ Next' : '➡️ Keyingi'), 'callback_data' => 'wtime:save'],
         ];
 
         return ['inline_keyboard' => $rows];
