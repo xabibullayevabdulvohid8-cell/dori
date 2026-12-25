@@ -62,16 +62,19 @@ try {
 
 $offset = getStoredOffset($pdo);
 $lastSchedulerTick = 0;
+$lastSchedulerMinute = '';
 $consecutiveErrors = 0;
 
 echo "[DoriBot] Ishga tushdi (@dori_time_bot). To‘xtatish uchun Ctrl+C bosing.\n";
 
 while (true) {
     try {
-        // Run reminder scheduler every 15 seconds so no minute slot is ever missed
-        if ((time() - $lastSchedulerTick) >= 15) {
+        // Run scheduler immediately on each new minute, or every 20s for retries
+        $curMinute = gmdate('Y-m-d H:i');
+        if ($curMinute !== $lastSchedulerMinute || (time() - $lastSchedulerTick) >= 20) {
             $stats = $scheduler->runOnce();
             $lastSchedulerTick = time();
+            $lastSchedulerMinute = $curMinute;
             if (($stats['sent'] + $stats['retried'] + $stats['missed']) > 0) {
                 echo sprintf(
                     "[%s] Eslatmalar: yuborildi=%d, qayta=%d, javobsiz=%d\n",
@@ -83,8 +86,9 @@ while (true) {
             }
         }
 
-        $updates = $telegram->getUpdates($offset, 5);
+        $updates = $telegram->getUpdates($offset, 10);
         $consecutiveErrors = 0;
+        $dirtyOffset = false;
         foreach ($updates as $update) {
             $updateId = (int) ($update['update_id'] ?? 0);
             try {
@@ -94,8 +98,11 @@ while (true) {
             }
             if ($updateId >= $offset) {
                 $offset = $updateId + 1;
-                storeOffset($pdo, $offset);
+                $dirtyOffset = true;
             }
+        }
+        if ($dirtyOffset) {
+            storeOffset($pdo, $offset);
         }
     } catch (Throwable $e) {
         $consecutiveErrors++;

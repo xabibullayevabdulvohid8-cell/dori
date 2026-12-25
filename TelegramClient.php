@@ -48,17 +48,24 @@ final class TelegramClient
         $lastErr = '';
         for ($attempt = 1; $attempt <= 2; $attempt++) {
             $ch = $this->getApiHandle();
-            curl_setopt_array($ch, [
+            $opts = [
                 CURLOPT_URL => $this->apiBase . $method,
                 CURLOPT_POST => true,
                 CURLOPT_RETURNTRANSFER => true,
                 CURLOPT_HTTPHEADER => ['Content-Type: application/json; charset=utf-8', 'Connection: keep-alive'],
                 CURLOPT_POSTFIELDS => $jsonBody,
-                CURLOPT_CONNECTTIMEOUT => 5,
+                CURLOPT_CONNECTTIMEOUT => 4,
                 CURLOPT_TIMEOUT => $timeoutSec,
+                CURLOPT_ENCODING => '',
                 CURLOPT_TCP_KEEPALIVE => 1,
+                CURLOPT_TCP_NODELAY => 1,
+                CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                 CURLOPT_FORBID_REUSE => false,
-            ]);
+            ];
+            if (defined('CURL_HTTP_VERSION_2_0')) {
+                $opts[CURLOPT_HTTP_VERSION] = CURL_HTTP_VERSION_2_0;
+            }
+            curl_setopt_array($ch, $opts);
 
             $raw = curl_exec($ch);
             $errno = curl_errno($ch);

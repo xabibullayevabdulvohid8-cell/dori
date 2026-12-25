@@ -108,7 +108,7 @@ final class MedicineDictionary
         ['Diklofenak', 'Диклофенак', 'diklafenak', 'diklofinak', 'diklofenok', 'диклафенак'],
         ['Movalis', 'Мовалис', 'mavalis', 'movales'],
         ['Panadol', 'Панадол', 'panodol', 'ponadol'],
-        ['Trimol', 'Тримол', 'tremol', 'trimul'],
+        ['Trimol', 'Тримол', 'tremol', 'trimul', 'tirimol', 'тирмол', 'тиримол'],
         ['Kyupen', 'Кюпен', 'kupen', 'kyupan'],
         ['No-Shpa', 'Но-Шпа', 'no shpa', 'noshpa', 'nosh pa', 'но шпа', 'ношпа'],
         ['Midokalm', 'Мидокалм', 'medokalm', 'midakalm'],
@@ -695,9 +695,12 @@ final class MedicineDictionary
         return array_slice($local, 0, max(1, $limit));
     }
 
+    /** @var array<string, array<int, string>>|null */
+    private static ?array $rxCache = null;
+
     /**
      * Queries the free NIH RxNorm spellingSuggestions API (covers tens of thousands of global drugs)
-     * with a strict 2.5s timeout and local JSON cache so it never slows down the bot.
+     * with a strict 1s timeout and in-memory + JSON cache so it never slows down the bot.
      *
      * @return array<int, string>
      */
@@ -705,15 +708,17 @@ final class MedicineDictionary
     {
         $key = self::normalizeKey($term);
         $cacheFile = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'rx_cache.json';
-        $cache = [];
-        if (is_file($cacheFile)) {
-            $loaded = json_decode((string) file_get_contents($cacheFile), true);
-            if (is_array($loaded)) {
-                $cache = $loaded;
+        if (self::$rxCache === null) {
+            self::$rxCache = [];
+            if (is_file($cacheFile)) {
+                $loaded = json_decode((string) file_get_contents($cacheFile), true);
+                if (is_array($loaded)) {
+                    self::$rxCache = $loaded;
+                }
             }
         }
-        if (array_key_exists($key, $cache) && is_array($cache[$key])) {
-            return array_slice($cache[$key], 0, $limit);
+        if (array_key_exists($key, self::$rxCache) && is_array(self::$rxCache[$key])) {
+            return array_slice(self::$rxCache[$key], 0, $limit);
         }
 
         $url = 'https://rxnav.nlm.nih.gov/REST/spellingsuggestions.json?name=' . rawurlencode($term);
@@ -723,8 +728,10 @@ final class MedicineDictionary
         }
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 2,
-            CURLOPT_TIMEOUT => 3,
+            CURLOPT_CONNECTTIMEOUT => 1,
+            CURLOPT_TIMEOUT => 1,
+            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+            CURLOPT_TCP_NODELAY => 1,
             CURLOPT_USERAGENT => 'DoriVaqtiBot/1.0',
         ]);
         $raw = curl_exec($ch);
@@ -732,6 +739,7 @@ final class MedicineDictionary
         curl_close($ch);
 
         if ($raw === false || $httpCode !== 200) {
+            self::$rxCache[$key] = [];
             return [];
         }
 
@@ -763,11 +771,11 @@ final class MedicineDictionary
             }
         }
 
-        $cache[$key] = $clean;
-        if (count($cache) > 2000) {
-            $cache = array_slice($cache, -1500, null, true);
+        self::$rxCache[$key] = $clean;
+        if (count(self::$rxCache) > 2000) {
+            self::$rxCache = array_slice(self::$rxCache, -1500, null, true);
         }
-        @file_put_contents($cacheFile, json_encode($cache, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        @file_put_contents($cacheFile, json_encode(self::$rxCache, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
         return array_slice($clean, 0, $limit);
     }

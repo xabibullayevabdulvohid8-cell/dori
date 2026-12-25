@@ -911,16 +911,15 @@ final class BotHandler
 
         $payload['days'] = $days;
         $this->setState($chatId, 'med_days', $payload);
-        $this->telegram->answerCallbackQuery($callbackId);
-        if ($days === $prevDays) {
-            return;
+        if ($days !== $prevDays) {
+            $this->telegram->editMessageText(
+                $chatId,
+                $messageId,
+                $this->buildWeekdaysPrompt($payload, $lang),
+                $this->buildWeekdaysKeyboard($days, $lang)
+            );
         }
-        $this->telegram->editMessageText(
-            $chatId,
-            $messageId,
-            $this->buildWeekdaysPrompt($payload, $lang),
-            $this->buildWeekdaysKeyboard($days, $lang)
-        );
+        $this->telegram->answerCallbackQuery($callbackId);
     }
 
     /**
@@ -1022,13 +1021,13 @@ final class BotHandler
         $payload['times'] = $times;
         $payload['time_page'] = $timePage;
         $this->setState($chatId, 'med_times', $payload);
-        $this->telegram->answerCallbackQuery($callbackId);
         $this->telegram->editMessageText(
             $chatId,
             $messageId,
             $this->buildTimesPrompt($payload, $lang),
             $this->buildTimesKeyboard($times, $lang, $timePage)
         );
+        $this->telegram->answerCallbackQuery($callbackId);
     }
 
     /**
@@ -2709,13 +2708,13 @@ final class BotHandler
                     $draft['time_page'] = $nextPage;
                 }
                 $this->setState($chatId, 'voice_recipe_times', $draft);
-                $this->telegram->answerCallbackQuery($callbackId);
                 $this->telegram->editMessageText(
                     $chatId,
                     $messageId,
                     $this->buildQuickSchedulePrompt($draft, $lang),
                     $this->buildQuickScheduleKeyboard($draft, $lang)
                 );
+                $this->telegram->answerCallbackQuery($callbackId);
                 return;
             }
             if ($action === 'save') {
@@ -2772,16 +2771,15 @@ final class BotHandler
         }
 
         $this->setState($chatId, 'voice_recipe_times', $draft);
-        $this->telegram->answerCallbackQuery($callbackId);
-        if ($currentDays === $prevDays && $selectedTimes === $prevTimes) {
-            return;
+        if ($currentDays !== $prevDays || $selectedTimes !== $prevTimes) {
+            $this->telegram->editMessageText(
+                $chatId,
+                $messageId,
+                $this->buildQuickSchedulePrompt($draft, $lang),
+                $this->buildQuickScheduleKeyboard($draft, $lang)
+            );
         }
-        $this->telegram->editMessageText(
-            $chatId,
-            $messageId,
-            $this->buildQuickSchedulePrompt($draft, $lang),
-            $this->buildQuickScheduleKeyboard($draft, $lang)
-        );
+        $this->telegram->answerCallbackQuery($callbackId);
     }
 
     /**
