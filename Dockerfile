@@ -24,9 +24,19 @@ ENV SQLITE_PATH=storage/dori.sqlite
 WORKDIR /app
 COPY . /app
 
-RUN mkdir -p /app/storage/tts /app/storage/tmp && chmod -R 775 /app/storage
+# Auto-organize files if repository was uploaded flat via GitHub web UI
+RUN mkdir -p /app/src /app/database /app/deploy /app/admin-web/src/styles /app/storage/tts /app/storage/tmp \
+    && for f in AiRecipeParser.php ApiController.php BotAssistant.php BotHandler.php Database.php Env.php MedicineDictionary.php ReminderScheduler.php SpeechToTextService.php Support.php TelegramAuth.php TelegramClient.php VoiceCallService.php bootstrap.php stt_helper.py tts_helper.py; do \
+         if [ -f "/app/$f" ] && [ ! -f "/app/src/$f" ]; then mv "/app/$f" "/app/src/$f"; fi; \
+       done \
+    && if [ -f "/app/schema.sql" ] && [ ! -f "/app/database/schema.sql" ]; then mv "/app/schema.sql" "/app/database/schema.sql"; fi \
+    && if [ -f "/app/theme.css" ] && [ ! -f "/app/admin-web/src/styles/theme.css" ]; then mv "/app/theme.css" "/app/admin-web/src/styles/theme.css"; fi \
+    && for f in DEPLOY.md doribot.service; do \
+         if [ -f "/app/$f" ] && [ ! -f "/app/deploy/$f" ]; then mv "/app/$f" "/app/deploy/$f"; fi; \
+       done \
+    && chmod -R 775 /app/storage
 
 EXPOSE 8080
 
-# Starts both web/API server (if PORT is set) and Telegram bot polling daemon
-CMD ["/bin/sh", "-c", "php -S 0.0.0.0:${PORT:-8080} router.php & exec php bot.php"]
+# Starts resilient auto-restarting Telegram bot loop + web/API server bound to Render $PORT
+CMD ["/bin/sh", "-c", "(while true; do php /app/bot.php; echo '[DoriBot] restarted in 3s'; sleep 3; done) & exec php -S 0.0.0.0:${PORT:-8080} /app/router.php"]
