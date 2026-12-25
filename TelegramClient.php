@@ -1,0 +1,370 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DoriBot;
+
+use RuntimeException;
+
+/**
+ * Minimal Telegram Bot API client over cURL.
+ */
+final class TelegramClient
+{
+    private string $token;
+    private string $apiBase;
+    /** @var \CurlHandle|null */
+    private $apiHandle = null;
+
+    public function __construct(string $botToken)
+    {
+        $token = trim($botToken);
+        if ($token === '' || str_contains($token, 'YOUR_TELEGRAM_BOT_TOKEN')) {
+            throw new RuntimeException('TELEGRAM_BOT_TOKEN is not configured in .env');
+        }
+        $this->token = $token;
+        $this->apiBase = 'https://api.telegram.org/bot' . $token . '/';
+    }
+
+    public function __destruct()
+    {
+        if ($this->apiHandle !== null) {
+            curl_close($this->apiHandle);
+            $this->apiHandle = null;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function request(string $method, array $params = [], int $timeoutSec = 12): array
+    {
+        $jsonBody = json_encode($params, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($jsonBody === false) {
+            throw new RuntimeException('Failed to JSON-encode Telegram request');
+        }
+
+        $lastErr = '';
+        for ($attempt = 1; $attempt <= 2; $attempt++) {
+            $ch = $this->getApiHandle();
+            curl_setopt_array($ch, [
+                CURLOPT_URL => $this->apiBase . $method,
+                CURLOPT_POST => true,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_HTTPHEADER => ['Content-Type: application/json; charset=utf-8', 'Connection: keep-alive'],
+                CURLOPT_POSTFIELDS => $jsonBody,
+                CURLOPT_CONNECTTIMEOUT => 5,
+                CURLOPT_TIMEOUT => $timeoutSec,
+                CURLOPT_TCP_KEEPALIVE => 1,
+                CURLOPT_FORBID_REUSE => false,
+            ]);
+
+            $raw = curl_exec($ch);
+            $errno = curl_errno($ch);
+            $error = curl_error($ch);
+
+            if ($raw !== false && $errno === 0) {
+                $decoded = json_decode((string) $raw, true);
+                if (!is_array($decoded)) {
+                    throw new RuntimeException('Invalid JSON response from Telegram: ' . $raw);
+                }
+
+                if (empty($decoded['ok'])) {
+                    $desc = (string) ($decoded['description'] ?? 'Unknown Telegram API error');
+                    $code = (int) ($decoded['error_code'] ?? 0);
+                    throw new RuntimeException(sprintf('Telegram API error (%d): %s', $code, $desc));
+                }
+
+                return $decoded;
+            }
+
+            $lastErr = $error;
+            // Reset broken keep-alive socket before retrying transient network errors
+            $this->resetApiHandle();
+            $retryable = in_array($errno, [
+                CURLE_COULDNT_CONNECT,
+                CURLE_OPERATION_TIMEDOUT,
+                CURLE_RECV_ERROR,
+                CURLE_SEND_ERROR,
+                CURLE_SSL_CONNECT_ERROR,
+                CURLE_GOT_NOTHING,
+            ], true);
+            if (!$retryable || $attempt === 2) {
+                break;
+            }
+            usleep(150000);
+        }
+
+        throw new RuntimeException('Telegram cURL error: ' . $lastErr);
+    }
+
+    /**
+     * @return \CurlHandle
+     */
+    private function getApiHandle()
+    {
+        if ($this->apiHandle === null) {
+            $ch = curl_init();
+            if ($ch === false) {
+                throw new RuntimeException('Failed to initialize cURL');
+            }
+            $this->apiHandle = $ch;
+        }
+        return $this->apiHandle;
+    }
+
+    private function resetApiHandle(): void
+    {
+        if ($this->apiHandle !== null) {
+            curl_close($this->apiHandle);
+            $this->apiHandle = null;
+        }
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    public function getUpdates(int $offset, int $timeout = 10): array
+    {
+        $res = $this->request('getUpdates', [
+            'offset' => $offset,
+            'timeout' => $timeout,
+            'allowed_updates' => ['message', 'callback_query'],
+        ], $timeout + 5);
+
+        return is_array($res['result'] ?? null) ? $res['result'] : [];
+    }
+
+    /**
+     * @param array<string, mixed>|null $replyMarkup
+     * @return array<string, mixed>
+     */
+    public function sendMessage(int|string $chatId, string $htmlText, ?array $replyMarkup = null): array
+    {
+        $payload = [
+            'chat_id' => $chatId,
+            'text' => $htmlText,
+            'parse_mode' => 'HTML',
+            'disable_web_page_preview' => true,
+        ];
+        if ($replyMarkup !== null) {
+            $payload['reply_markup'] = $replyMarkup;
+        }
+
+        return $this->request('sendMessage', $payload);
+    }
+
+    /**
+     * @param array<string, mixed>|null $replyMarkup
+     * @return array<string, mixed>
+     */
+    public function editMessageText(
+        int|string $chatId,
+        int $messageId,
+        string $htmlText,
+        ?array $replyMarkup = null
+    ): array {
+        $payload = [
+            'chat_id' => $chatId,
+            'message_id' => $messageId,
+            'text' => $htmlText,
+            'parse_mode' => 'HTML',
+            'disable_web_page_preview' => true,
+        ];
+        if ($replyMarkup !== null) {
+            $payload['reply_markup'] = $replyMarkup;
+        }
+
+        try {
+            return $this->request('editMessageText', $payload);
+        } catch (RuntimeException $e) {
+            // Harmless when user taps an already-selected toggle/filter/language button
+            if (str_contains($e->getMessage(), 'message is not modified')) {
+                return ['ok' => true, 'result' => []];
+            }
+            throw $e;
+        }
+    }
+
+    public function answerCallbackQuery(string $callbackQueryId, string $text = '', bool $showAlert = false): void
+    {
+        $payload = ['callback_query_id' => $callbackQueryId];
+        if ($text !== '') {
+            $payload['text'] = $text;
+            $payload['show_alert'] = $showAlert;
+        }
+        try {
+            $this->request('answerCallbackQuery', $payload, 6);
+        } catch (RuntimeException $e) {
+            if (!str_contains($e->getMessage(), 'query is too old') && !str_contains($e->getMessage(), 'QUERY_ID_INVALID')) {
+                throw $e;
+            }
+        }
+    }
+
+    /**
+     * @param array<int, array{command: string, description: string}> $commands
+     */
+    public function setMyCommands(array $commands): void
+    {
+        $this->request('setMyCommands', ['commands' => $commands]);
+    }
+
+    public function deleteWebhook(bool $dropPendingUpdates = false): void
+    {
+        $this->request('deleteWebhook', ['drop_pending_updates' => $dropPendingUpdates]);
+    }
+
+    public function setWebhook(string $url, string $secretToken = ''): void
+    {
+        $payload = [
+            'url' => $url,
+            'allowed_updates' => ['message', 'callback_query'],
+        ];
+        if ($secretToken !== '') {
+            $payload['secret_token'] = $secretToken;
+        }
+        $this->request('setWebhook', $payload);
+    }
+
+    public function sendChatAction(int|string $chatId, string $action = 'typing'): void
+    {
+        $this->request('sendChatAction', [
+            'chat_id' => $chatId,
+            'action' => $action,
+        ], 4);
+    }
+
+    /**
+     * Deletes up to 100 message IDs at once in a chat (Telegram ignores missing IDs and skips messages > 48h old).
+     *
+     * @param array<int, int> $messageIds
+     */
+    public function deleteMessages(int|string $chatId, array $messageIds): void
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $messageIds), static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return;
+        }
+        foreach (array_chunk($ids, 100) as $chunk) {
+            try {
+                $this->request('deleteMessages', [
+                    'chat_id' => $chatId,
+                    'message_ids' => $chunk,
+                ], 8);
+            } catch (RuntimeException) {
+                // Messages older than 48h or already deleted are safely skipped
+            }
+        }
+    }
+
+    /**
+     * Uploads a local MP3/OGG audio file to Telegram using sendAudio (separate multipart handle).
+     *
+     * @param array<string, mixed>|null $replyMarkup
+     * @return array<string, mixed>
+     */
+    public function sendAudio(
+        int|string $chatId,
+        string $filePath,
+        string $caption = '',
+        string $title = 'Dori Vaqti',
+        string $performer = 'AI Eslatuvchi',
+        ?array $replyMarkup = null
+    ): array {
+        if (!is_file($filePath) || filesize($filePath) === 0) {
+            throw new RuntimeException('Audio file missing or empty: ' . $filePath);
+        }
+
+        $ch = curl_init($this->apiBase . 'sendAudio');
+        if ($ch === false) {
+            throw new RuntimeException('Failed to initialize cURL for sendAudio');
+        }
+
+        $post = [
+            'chat_id' => (string) $chatId,
+            'audio' => new \CURLFile($filePath, 'audio/mpeg', basename($filePath)),
+            'title' => $title,
+            'performer' => $performer,
+        ];
+        if ($caption !== '') {
+            $post['caption'] = $caption;
+            $post['parse_mode'] = 'HTML';
+        }
+        if ($replyMarkup !== null) {
+            $post['reply_markup'] = json_encode($replyMarkup, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        }
+
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POSTFIELDS => $post,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 25,
+        ]);
+
+        $raw = curl_exec($ch);
+        $errno = curl_errno($ch);
+        $error = curl_error($ch);
+        curl_close($ch);
+
+        if ($raw === false || $errno !== 0) {
+            throw new RuntimeException('Telegram sendAudio cURL error: ' . $error);
+        }
+
+        $decoded = json_decode((string) $raw, true);
+        if (!is_array($decoded) || empty($decoded['ok'])) {
+            $desc = is_array($decoded) ? (string) ($decoded['description'] ?? 'Unknown error') : (string) $raw;
+            throw new RuntimeException('Telegram sendAudio error: ' . $desc);
+        }
+
+        return $decoded;
+    }
+
+    /**
+     * Fetches Telegram file metadata and downloads it to a local file path.
+     */
+    public function downloadFileTo(string $fileId, string $targetPath): string
+    {
+        $res = $this->request('getFile', ['file_id' => $fileId]);
+        $filePath = (string) ($res['result']['file_path'] ?? '');
+        if ($filePath === '') {
+            throw new RuntimeException('Telegram getFile returned empty file_path');
+        }
+
+        $url = 'https://api.telegram.org/file/bot' . $this->token . '/' . ltrim($filePath, '/');
+        $ch = curl_init($url);
+        if ($ch === false) {
+            throw new RuntimeException('Failed to initialize cURL for file download');
+        }
+
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT => 45,
+        ]);
+
+        $bytes = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $errno = curl_errno($ch);
+        $error = curl_error($ch);
+        curl_close($ch);
+
+        if ($bytes === false || $errno !== 0 || $httpCode >= 400) {
+            throw new RuntimeException('Telegram file download failed: ' . ($error !== '' ? $error : 'HTTP ' . $httpCode));
+        }
+
+        $dir = dirname($targetPath);
+        if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+            throw new RuntimeException('Failed to create temp directory: ' . $dir);
+        }
+
+        if (file_put_contents($targetPath, $bytes) === false) {
+            throw new RuntimeException('Failed to write downloaded voice file');
+        }
+
+        return $targetPath;
+    }
+}

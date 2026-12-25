@@ -1,0 +1,2621 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DoriBot;
+
+use PDO;
+use Throwable;
+
+/**
+ * Handles Telegram messages, voice STT/AI recipes, reply buttons, and setup wizard.
+ */
+final class BotHandler
+{
+    private const PRESET_TIMES = [
+        '07:00', '08:00', '09:00',
+        '12:00', '13:00', '18:00',
+        '20:00', '21:00', '22:00',
+    ];
+
+    private SpeechToTextService $stt;
+    private AiRecipeParser $recipeParser;
+    private VoiceCallService $voiceService;
+
+    public function __construct(
+        private readonly PDO $pdo,
+        private readonly TelegramClient $telegram,
+        private readonly string $defaultTimezone = 'Asia/Tashkent',
+        ?SpeechToTextService $stt = null,
+        ?AiRecipeParser $recipeParser = null,
+        ?VoiceCallService $voiceService = null
+    ) {
+        $this->stt = $stt ?? new SpeechToTextService();
+        $this->recipeParser = $recipeParser ?? new AiRecipeParser();
+        $this->voiceService = $voiceService ?? new VoiceCallService($pdo);
+    }
+
+    /**
+     * @param array<string, mixed> $update
+     */
+    public function handleUpdate(array $update): void
+    {
+        if (isset($update['callback_query']) && is_array($update['callback_query'])) {
+            $this->handleCallbackQuery($update['callback_query']);
+            return;
+        }
+
+        if (isset($update['message']) && is_array($update['message'])) {
+            $this->handleMessage($update['message']);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $message
+     */
+    private function handleMessage(array $message): void
+    {
+        $chatId = (int) ($message['chat']['id'] ?? 0);
+        if ($chatId === 0) {
+            return;
+        }
+
+        $username = isset($message['from']['username']) ? (string) $message['from']['username'] : null;
+        $user = $this->ensureUser($chatId, $username);
+
+        if (isset($message['contact']) && is_array($message['contact'])) {
+            $this->handleContactMessage($user, $message['contact']);
+            return;
+        }
+
+        if (isset($message['photo']) && is_array($message['photo'])) {
+            $this->handlePhotoMessage($user, $message['photo']);
+            return;
+        }
+
+        if (isset($message['voice']) || isset($message['audio'])) {
+            $this->handleVoiceMessage($user, $message);
+            return;
+        }
+
+        $text = trim((string) ($message['text'] ?? ''));
+        $lang = $this->userLang($user);
+
+        if ($text === '') {
+            $this->telegram->sendMessage(
+                $chatId,
+                $lang === 'ru'
+                    ? 'Пожалуйста, отправьте текст, голосовое сообщение или выберите кнопку меню.'
+                    : ($lang === 'en'
+                        ? 'Please send text, a voice message, or tap a menu button.'
+                        : 'Iltimos, matn yoki ovozli xabar yuboring, yoxud menyudagi tugmalardan foydalaning.')
+            );
+            return;
+        }
+
+        if (in_array($text, ['/start', '🚀 Boshlash (/start)', '🚀 Начать (/start)', '🚀 Start (/start)'], true)) {
+            $this->handleStart($user);
+            return;
+        }
+
+        if ($this->isDeleteAllCommand($text)) {
+            $this->askConfirmDeleteAll($chatId, $lang);
+            return;
+        }
+
+        if (in_array($text, ['/cancel', '❌ Bekor qilish', '❌ Отмена', '❌ Cancel'], true)) {
+            $this->clearState($chatId);
+            if (empty($user['patient_name'])) {
+                $this->askForPatientName($chatId, true);
+                return;
+            }
+            $this->telegram->sendMessage(
+                $chatId,
+                $lang === 'ru' ? 'Отменено. Главное меню:' : ($lang === 'en' ? 'Cancelled. Main menu:' : 'Amal bekor qilindi. Asosiy menyudasiz:'),
+                $this->mainMenuKeyboard($lang)
+            );
+            return;
+        }
+
+        // Main menu shortcuts always work (except when user has no name yet)
+        if (!empty($user['patient_name'])) {
+            switch ($text) {
+                case '💊 Dori qo‘shish':
+                case '💊 Добавить лекарство':
+                case '💊 Add medicine':
+                case '/add':
+                    $this->startAddMedication($chatId, $lang);
+                    return;
+                case '📋 Jadvalim':
+                case '📋 Dorilarim':
+                case '📋 Моё расписание':
+                case '📋 Мои лекарства':
+                case '📋 My schedule':
+                case '📋 My medicines':
+                case '/list':
+                    $this->clearState($chatId);
+                    $this->sendMedicationList($user);
+                    return;
+                case '🎙 Ovoz bilan':
+                case '🎙 Голосом':
+                case '🎙 By voice':
+                case '/voice':
+                    $this->clearState($chatId);
+                    $this->telegram->sendMessage(
+                        $chatId,
+                        match ($lang) {
+                            'ru' => "🎙 <b>Просто отправьте голосовое сообщение:</b>\n\nНапример: <i>«Во вторник Кардиомагнил утром в 9 на 14 дней, в среду Парацетамол вечером в 8»</i>\n\nЯ сам сохраню и покажу вам готовое расписание.",
+                            'en' => "🎙 <b>Just send a voice message:</b>\n\nFor example: <i>“Tuesday Aspirin morning at 9 for 14 days, Wednesday Vitamin D evening at 8”</i>\n\nI’ll save it automatically and show your schedule.",
+                            default => "🎙 <b>Shunchaki ovozli xabar yuboring:</b>\n\nMasalan: <i>«Seshanba Kardiomagnil ertalab 9 da 14 kun, chorshanba Paratsetamol kechqurun 8 da»</i>\n\nO‘zim saqlab, sizga tayyor jadval qilib beraman.",
+                        },
+                        $this->mainMenuKeyboard($lang)
+                    );
+                    return;
+                case '📊 Bugungi hisobot':
+                case '📊 Отчёт за сегодня':
+                case '📊 Today’s report':
+                case '/report':
+                    $this->clearState($chatId);
+                    $this->sendDailyReport($user);
+                    return;
+                case '🔔 Test eslatma':
+                case '🔔 Тестовое напоминание':
+                case '🔔 Test reminder':
+                case '/test':
+                    $this->clearState($chatId);
+                    $this->sendTestReminder($user);
+                    return;
+                case '⚙️ Sozlamalar':
+                case '⚙️ Настройки':
+                case '⚙️ Settings':
+                case '/settings':
+                case '/lang':
+                    $this->clearState($chatId);
+                    $this->sendSettings($user);
+                    return;
+                case '👤 Ismni o‘zgartirish':
+                case '👤 Изменить имя':
+                case '👤 Change name':
+                case '/name':
+                    $this->askForPatientName($chatId, false);
+                    return;
+            }
+        }
+
+        $state = $this->getState($chatId);
+        if ($state !== null) {
+            $this->handleStateInput($user, $state['step'], $state['payload'], $text);
+            return;
+        }
+
+        if (empty($user['patient_name'])) {
+            $this->askForPatientName($chatId, true);
+            return;
+        }
+
+        // Allow natural typed recipe or quick reply when idle (e.g. "Kardiomagnil har kuni 09:00 14 kun")
+        // Do NOT treat pure questions ("seni kim yaratgan?", "nima qila olasan?") as medicine names!
+        $looksLikeQuestion = str_contains($text, '?')
+            || preg_match('/(?:kim\s+yarat|kim\s+yas|muallif|yaratuvch|egasi\s+kim|nima\s+qila\s+ol|sen\s+kimsan|qanday\s+ishla|soat\s+necha|qaysi\s+dori|nima\s+ichay|assalom|salom|rahmat|raxmat|tashakkur|yordam|кто\s+тебя|кто\s+создал|автор|что\s+ты\s+уме|как\s+работ|привет|спасибо|помощь|who\s+created|who\s+made|what\s+can\s+you|hello|hi|thank|help)/ui', $text) === 1;
+        if (!$looksLikeQuestion && $this->tryHandleNaturalInput($user, $text, false)) {
+            return;
+        }
+
+        $reply = BotAssistant::reply(
+            $text,
+            (string) ($user['patient_name'] ?? ''),
+            $lang,
+            (string) ($user['timezone'] ?? $this->defaultTimezone)
+        );
+        $this->telegram->sendMessage($chatId, $reply, $this->mainMenuKeyboard($lang));
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function handleStart(array $user): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $this->clearState($chatId);
+
+        if (empty($user['phone'])) {
+            $this->askPhoneForOnboarding($chatId, $this->userLang($user));
+            return;
+        }
+
+        if (empty($user['patient_name'])) {
+            $this->askForPatientName($chatId, true);
+            return;
+        }
+
+        $name = Support::escape((string) $user['patient_name']);
+        $lang = $this->userLang($user);
+        $msg = match ($lang) {
+            'ru' => "Здравствуйте, <b>{$name}</b>!\n\n"
+                . "• Нажмите <b>💊 Добавить лекарство</b> — выбрать дни, время и срок\n"
+                . "• Или нажмите <b>🎙 Голосом</b> и просто скажите — сохраню в расписание",
+            'en' => "Hello, <b>{$name}</b>!\n\n"
+                . "• Tap <b>💊 Add medicine</b> to pick days, time & course\n"
+                . "• Or send a <b>🎙 voice message</b> — I’ll save your schedule automatically",
+            default => "Assalomu alaykum, <b>{$name}</b>!\n\n"
+                . "• <b>💊 Dori qo‘shish</b> — dori, kun, soat va necha kun ichishni tanlang\n"
+                . "• Yoki <b>🎙 Ovoz bilan</b> aytib bering — o‘zim jadval qilib saqlayman",
+        };
+        $this->telegram->sendMessage($chatId, $msg, $this->mainMenuKeyboard($lang));
+    }
+
+    private function askPhoneForOnboarding(int $chatId, string $lang = 'uz'): void
+    {
+        $this->setState($chatId, 'awaiting_phone', []);
+        $btn = $lang === 'ru' ? '📱 Отправить мой номер' : ($lang === 'en' ? '📱 Share my phone' : '📱 Raqamimni yuborish');
+        $text = match ($lang) {
+            'ru' => "Здравствуйте! Я <b>Dori Vaqti</b>.\n\n1️⃣ Нажмите кнопку ниже или введите ваш <b>номер телефона</b> (например: <code>+998901234567</code>):",
+            'en' => "Hello! I’m <b>Dori Vaqti</b>.\n\n1️⃣ Tap below or type your <b>phone number</b> (e.g. <code>+998901234567</code>):",
+            default => "Assalomu alaykum! Men <b>Dori Vaqti</b> botman.\n\n1️⃣ Pastdagi tugmani bosing yoki <b>telefon raqamingizni</b> yozing (masalan: <code>+998901234567</code>):",
+        };
+        $this->telegram->sendMessage($chatId, $text, [
+            'keyboard' => [
+                [['text' => $btn, 'request_contact' => true]],
+            ],
+            'resize_keyboard' => true,
+            'one_time_keyboard' => true,
+        ]);
+    }
+
+    private function askForPatientName(int $chatId, bool $isFirstTime): void
+    {
+        $this->setState($chatId, 'awaiting_name', []);
+        $prompt = $isFirstTime
+            ? "2️⃣ <b>Ismingizni yozing</b> (eslatmalarda sizni shu ism bilan chaqiraman):"
+            : "Yangi ismni kiriting (masalan: <code>Karim aka</code> yoki <code>Malika</code>):";
+
+        $this->telegram->sendMessage(
+            $chatId,
+            $prompt,
+            $isFirstTime ? ['remove_keyboard' => true] : $this->cancelKeyboard()
+        );
+    }
+
+    private function startAddMedication(int $chatId, string $lang = 'uz'): void
+    {
+        $this->setState($chatId, 'med_title', []);
+        $prompt = match ($lang) {
+            'ru' => "💊 <b>Добавить лекарство (1/4)</b>\n\n"
+                . "Напишите название лекарства (например: <code>Кардиомагнил</code>)\n"
+                . "или отправьте 🎙 <b>голосовое сообщение</b> (например: <i>«Во вторник Кардиомагнил утром в 9, в среду Парацетамол вечером в 8»</i>):",
+            'en' => "💊 <b>Add medicine (1/4)</b>\n\n"
+                . "Type the medicine name (e.g. <code>Aspirin</code>)\n"
+                . "or send a 🎙 <b>voice message</b> (e.g. <i>“Tuesday Aspirin morning at 9, Wednesday Vitamin D evening at 8”</i>):",
+            default => "💊 <b>Yangi dori qo‘shish (1/4)</b>\n\n"
+                . "Dori nomini yozing (masalan: <code>Kardiomagnil</code>)\n"
+                . "yoki 🎙 <b>ovozli xabar</b> yuboring (masalan: <i>«Seshanba Kardiomagnil ertalab 9 da, chorshanba Paratsetamol kechqurun 8 da»</i>):",
+        };
+        $this->telegram->sendMessage($chatId, $prompt, $this->cancelKeyboard($lang));
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     * @param array<string, mixed> $payload
+     */
+    private function handleStateInput(array $user, string $step, array $payload, string $text): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+
+        switch ($step) {
+            case 'awaiting_phone':
+                $phone = preg_replace('/[^\d+]/', '', trim($text)) ?? '';
+                if (!preg_match('/^\+?\d{7,15}$/', $phone)) {
+                    $this->telegram->sendMessage($chatId, 'To‘g‘ri telefon raqam kiriting (masalan: <code>+998901234567</code>) yoki «📱 Raqamimni yuborish» tugmasini bosing.');
+                    return;
+                }
+                if (!str_starts_with($phone, '+')) {
+                    $phone = '+' . $phone;
+                }
+                $this->pdo->prepare('UPDATE users SET phone = :p, updated_at = :now WHERE id = :id')
+                    ->execute([':p' => $phone, ':now' => Support::nowUtc(), ':id' => $user['id']]);
+                $user['phone'] = $phone;
+                if (empty($user['patient_name'])) {
+                    $this->askForPatientName($chatId, true);
+                    return;
+                }
+                $this->clearState($chatId);
+                $this->telegram->sendMessage($chatId, "✅ Telefon raqam saqlandi: <b>{$phone}</b>", $this->mainMenuKeyboard($this->userLang($user)));
+                return;
+
+            case 'awaiting_name':
+                $name = preg_replace('/\s+/u', ' ', trim($text)) ?? '';
+                if (mb_strlen($name, 'UTF-8') < 2 || mb_strlen($name, 'UTF-8') > 100) {
+                    $this->telegram->sendMessage($chatId, 'Iltimos, to‘g‘ri ism kiriting (2 dan 100 belgigacha).');
+                    return;
+                }
+                $stmt = $this->pdo->prepare('UPDATE users SET patient_name = :name, updated_at = :now WHERE id = :id');
+                $stmt->execute([
+                    ':name' => $name,
+                    ':now' => Support::nowUtc(),
+                    ':id' => $user['id'],
+                ]);
+                $this->clearState($chatId);
+
+                $escaped = Support::escape($name);
+                $this->telegram->sendMessage(
+                    $chatId,
+                    "✅ Tayyor, <b>{$escaped}</b>!\n\nEndi <b>💊 Dori qo‘shish</b> tugmasini bosing yoki <b>🎙 ovozli xabar</b> yuboring:",
+                    $this->mainMenuKeyboard($this->userLang($user))
+                );
+                return;
+
+            case 'med_title':
+                $title = preg_replace('/\s+/u', ' ', trim($text)) ?? '';
+                if (mb_strlen($title, 'UTF-8') < 2 || mb_strlen($title, 'UTF-8') > 180) {
+                    $this->telegram->sendMessage($chatId, 'Dori nomi 2 dan 180 belgigacha bo‘lishi kerak. Qaytadan yozing:');
+                    return;
+                }
+                $payload['title'] = $title;
+                $payload['dose_text'] = '';
+                $payload['days'] = [];
+                $this->setState($chatId, 'med_days', $payload);
+                $this->telegram->sendMessage(
+                    $chatId,
+                    $this->buildWeekdaysPrompt($payload),
+                    $this->buildWeekdaysKeyboard([])
+                );
+                return;
+
+            case 'med_dose':
+                $dose = $text === '⏭ O‘tkazib yuborish' ? '' : trim($text);
+                if (mb_strlen($dose, 'UTF-8') > 240) {
+                    $this->telegram->sendMessage($chatId, 'Doza matni juda uzun (maksimum 240 belgi). Qisqaroq yozing:');
+                    return;
+                }
+                $payload['dose_text'] = $dose;
+                $payload['days'] = [];
+                $this->setState($chatId, 'med_days', $payload);
+
+                $this->telegram->sendMessage(
+                    $chatId,
+                    'Hafta kunlarini tanlang:',
+                    $this->cancelKeyboard()
+                );
+                $this->telegram->sendMessage(
+                    $chatId,
+                    $this->buildWeekdaysPrompt($payload),
+                    $this->buildWeekdaysKeyboard([])
+                );
+                return;
+
+            case 'med_days':
+                $this->telegram->sendMessage($chatId, 'Yuqoridagi tugmalardan kunlarni tanlang va «✅ Keyingi qadam» ni bosing.');
+                return;
+
+            case 'med_times':
+                $parsed = Support::parseTimesInput($text);
+                if ($parsed === []) {
+                    $this->telegram->sendMessage(
+                        $chatId,
+                        "Vaqt formatini noto‘g‘ri yozdingiz. Namuna: <code>09:00</code> yoki <code>08:30, 20:30</code>"
+                    );
+                    return;
+                }
+                $existing = is_array($payload['times'] ?? null) ? $payload['times'] : [];
+                $merged = array_values(array_unique(array_merge($existing, $parsed)));
+                sort($merged);
+                $payload['times'] = $merged;
+                $this->setState($chatId, 'med_times', $payload);
+
+                $this->telegram->sendMessage(
+                    $chatId,
+                    $this->buildTimesPrompt($payload),
+                    $this->buildTimesKeyboard($merged)
+                );
+                return;
+
+            case 'voice_recipe_edit_title':
+                $newTitle = preg_replace('/\s+/u', ' ', trim($text)) ?? '';
+                if (mb_strlen($newTitle, 'UTF-8') < 2 || mb_strlen($newTitle, 'UTF-8') > 180) {
+                    $this->telegram->sendMessage($chatId, 'Dori nomi 2 dan 180 belgigacha bo‘lishi kerak. Qaytadan yozing:');
+                    return;
+                }
+                $meds = is_array($payload['medications'] ?? null) ? $payload['medications'] : [];
+                $editIdx = (int) ($payload['edit_idx'] ?? 0);
+                if (isset($meds[$editIdx]) && is_array($meds[$editIdx])) {
+                    $meds[$editIdx]['title'] = $newTitle;
+                    $meds[$editIdx]['corrected_from'] = null;
+                }
+                unset($payload['edit_idx']);
+                $payload['medications'] = $meds;
+                $this->sendVoiceRecipePreview($user, $payload);
+                return;
+
+            case 'voice_recipe_times':
+                $parsed = Support::parseTimesInput($text);
+                if ($parsed === []) {
+                    $lang = (string) ($payload['lang'] ?? 'uz');
+                    $this->telegram->sendMessage(
+                        $chatId,
+                        $lang === 'ru'
+                            ? 'Укажите время в формате <code>09:00</code> или <code>08:30, 20:30</code> (можно и голосом):'
+                            : 'Vaqtni <code>09:00</code> yoki <code>08:30, 20:30</code> ko‘rinishida yozing (yoki ovoz bilan ayting):'
+                    );
+                    return;
+                }
+                $this->attachTimesAndSendVoicePreview($user, $payload, $parsed);
+                return;
+
+            case 'med_stock':
+                $stockCount = null;
+                if ($text !== '⏭ O‘tkazib yuborish') {
+                    if (!preg_match('/^\d{1,5}$/', trim($text)) || (int) $text < 0) {
+                        $this->telegram->sendMessage($chatId, 'Iltimos, butun son kiriting (masalan: <code>30</code>) yoki «⏭ O‘tkazib yuborish» ni bosing.');
+                        return;
+                    }
+                    $stockCount = (int) $text;
+                }
+                $payload['stock_count'] = $stockCount;
+                $this->setState($chatId, 'med_course', $payload);
+                $this->telegram->sendMessage(
+                    $chatId,
+                    "📆 <b>Kurs muddati (ixtiyoriy)</b>\n\nBu dorini necha kun ichasiz? Muddat tugaganda avtomatik to‘xtatiladi:",
+                    [
+                        'inline_keyboard' => [
+                            [
+                                ['text' => '7 kun', 'callback_data' => 'wcourse:7'],
+                                ['text' => '14 kun', 'callback_data' => 'wcourse:14'],
+                                ['text' => '30 kun', 'callback_data' => 'wcourse:30'],
+                            ],
+                            [
+                                ['text' => '♾ Cheksiz (doimiy)', 'callback_data' => 'wcourse:0'],
+                            ],
+                        ],
+                    ]
+                );
+                return;
+
+            case 'med_edit_time':
+                $parsed = Support::parseTimesInput($text);
+                if ($parsed === []) {
+                    $this->telegram->sendMessage($chatId, 'Vaqt formatini to‘g‘ri kiriting. Namuna: <code>09:00</code> yoki <code>08:30, 20:30</code>');
+                    return;
+                }
+                $medId = (int) ($payload['med_id'] ?? 0);
+                if ($medId > 0) {
+                    $chk = $this->pdo->prepare('SELECT id FROM medications WHERE id = :id AND user_id = :uid');
+                    $chk->execute([':id' => $medId, ':uid' => (int) $user['id']]);
+                    if ($chk->fetchColumn()) {
+                        $this->pdo->prepare('DELETE FROM medication_times WHERE medication_id = :mid')->execute([':mid' => $medId]);
+                        $ins = $this->pdo->prepare('INSERT INTO medication_times (medication_id, time_local) VALUES (:mid, :t)');
+                        foreach ($parsed as $t) {
+                            $ins->execute([':mid' => $medId, ':t' => $t]);
+                        }
+                        $this->pdo->prepare('UPDATE medications SET updated_at = :now WHERE id = :id')->execute([':now' => Support::nowUtc(), ':id' => $medId]);
+                    }
+                }
+                $this->clearState($chatId);
+                $this->telegram->sendMessage(
+                    $chatId,
+                    sprintf("✅ Vaqtlar yangilandi: <b>%s</b>", Support::escape(implode(', ', $parsed))),
+                    $this->mainMenuKeyboard($this->userLang($user))
+                );
+                return;
+
+            case 'med_edit_dose':
+                $dose = mb_substr(trim($text), 0, 240, 'UTF-8');
+                $medId = (int) ($payload['med_id'] ?? 0);
+                if ($medId > 0) {
+                    $this->pdo->prepare('UPDATE medications SET dose_text = :d, updated_at = :now WHERE id = :id AND user_id = :uid')
+                        ->execute([':d' => $dose !== '' ? $dose : null, ':now' => Support::nowUtc(), ':id' => $medId, ':uid' => (int) $user['id']]);
+                }
+                $this->clearState($chatId);
+                $this->telegram->sendMessage($chatId, '✅ Doza yangilandi!', $this->mainMenuKeyboard($this->userLang($user)));
+                return;
+
+            case 'awaiting_caregiver':
+                $clean = trim($text);
+                if ($clean === '0' || mb_strtolower($clean, 'UTF-8') === 'o‘chirish') {
+                    $this->pdo->prepare('UPDATE users SET caregiver_chat_id = NULL, updated_at = :now WHERE id = :id')
+                        ->execute([':now' => Support::nowUtc(), ':id' => (int) $user['id']]);
+                    $this->clearState($chatId);
+                    $this->telegram->sendMessage($chatId, '✅ Yaqin inson o‘chirildi.', $this->mainMenuKeyboard($this->userLang($user)));
+                    return;
+                }
+                if (!preg_match('/^\d{5,15}$/', $clean)) {
+                    $this->telegram->sendMessage($chatId, 'To‘g‘ri Telegram ID kiriting (masalan: <code>123456789</code>) yoki o‘chirish uchun <code>0</code> yuboring.');
+                    return;
+                }
+                $this->pdo->prepare('UPDATE users SET caregiver_chat_id = :cg, updated_at = :now WHERE id = :id')
+                    ->execute([':cg' => (int) $clean, ':now' => Support::nowUtc(), ':id' => (int) $user['id']]);
+                $this->clearState($chatId);
+                $this->telegram->sendMessage(
+                    $chatId,
+                    "✅ Yaqin inson saqlandi (ID: <code>{$clean}</code>). 3 marta javob bermasangiz, unga xabar boradi.\n<i>Eslatma: u avval @dori_time_bot ga /start bosgan bo‘lishi kerak.</i>",
+                    $this->mainMenuKeyboard($this->userLang($user))
+                );
+                return;
+
+            case 'awaiting_quiet':
+                $clean = trim($text);
+                if ($clean === '0') {
+                    $this->pdo->prepare('UPDATE users SET quiet_start = NULL, quiet_end = NULL, updated_at = :now WHERE id = :id')
+                        ->execute([':now' => Support::nowUtc(), ':id' => (int) $user['id']]);
+                    $this->clearState($chatId);
+                    $this->telegram->sendMessage($chatId, '✅ Jim soatlar o‘chirildi.', $this->mainMenuKeyboard($this->userLang($user)));
+                    return;
+                }
+                if (!preg_match('/^(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})$/', $clean, $m)) {
+                    $this->telegram->sendMessage($chatId, 'Format: <code>23:00-07:00</code> (yoki o‘chirish uchun <code>0</code> yuboring).');
+                    return;
+                }
+                $qs = Support::parseTimesInput($m[1])[0] ?? '';
+                $qe = Support::parseTimesInput($m[2])[0] ?? '';
+                if ($qs === '' || $qe === '') {
+                    $this->telegram->sendMessage($chatId, 'Vaqt noto‘g‘ri. Namuna: <code>23:00-07:00</code>');
+                    return;
+                }
+                $this->pdo->prepare('UPDATE users SET quiet_start = :qs, quiet_end = :qe, updated_at = :now WHERE id = :id')
+                    ->execute([':qs' => $qs, ':qe' => $qe, ':now' => Support::nowUtc(), ':id' => (int) $user['id']]);
+                $this->clearState($chatId);
+                $this->telegram->sendMessage(
+                    $chatId,
+                    "🌙 Jim soatlar saqlandi: <b>{$qs} – {$qe}</b> (bu vaqtda qayta eslatmalar bezovta qilmaydi).",
+                    $this->mainMenuKeyboard($this->userLang($user))
+                );
+                return;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $cq
+     */
+    private function handleCallbackQuery(array $cq): void
+    {
+        $callbackId = (string) ($cq['id'] ?? '');
+        $data = (string) ($cq['data'] ?? '');
+        $message = is_array($cq['message'] ?? null) ? $cq['message'] : [];
+        $chatId = (int) ($message['chat']['id'] ?? 0);
+        $messageId = (int) ($message['message_id'] ?? 0);
+        $username = isset($cq['from']['username']) ? (string) $cq['from']['username'] : null;
+
+        if ($chatId === 0 || $callbackId === '') {
+            return;
+        }
+
+        $user = $this->ensureUser($chatId, $username);
+
+        if (str_starts_with($data, 'ack:')) {
+            $this->handleReminderAck($callbackId, $user, $messageId, $data);
+            return;
+        }
+
+        if (str_starts_with($data, 'vrecipe:')) {
+            $this->handleVoiceRecipeCallback($callbackId, $user, $messageId, substr($data, 8));
+            return;
+        }
+
+        if (str_starts_with($data, 'wday:')) {
+            $this->handleWeekdayCallback($callbackId, $chatId, $messageId, substr($data, 5));
+            return;
+        }
+
+        if (str_starts_with($data, 'wtime:')) {
+            $this->handleTimeCallback($callbackId, $user, $messageId, substr($data, 6));
+            return;
+        }
+
+        if (str_starts_with($data, 'med_sug:')) {
+            $parts = explode(':', $data, 3);
+            $medId = (int) ($parts[1] ?? 0);
+            $suggestedName = trim((string) ($parts[2] ?? ''));
+            $this->handleSuggestionRenameCallback($callbackId, $user, $messageId, $medId, $suggestedName);
+            return;
+        }
+
+        if (str_starts_with($data, 'med_toggle:')) {
+            $medId = (int) substr($data, 11);
+            $this->toggleMedication($callbackId, $user, $messageId, $medId);
+            return;
+        }
+
+        if (str_starts_with($data, 'med_restock:')) {
+            $parts = explode(':', $data);
+            $medId = (int) ($parts[1] ?? 0);
+            $delta = max(1, (int) ($parts[2] ?? 10));
+            $this->restockMedication($callbackId, $user, $messageId, $medId, $delta);
+            return;
+        }
+
+        if (str_starts_with($data, 'med_delete:')) {
+            $medId = (int) substr($data, 11);
+            $this->deleteMedication($callbackId, $user, $messageId, $medId);
+            return;
+        }
+
+        if (str_starts_with($data, 'set_lang:')) {
+            $nextLang = substr($data, 9);
+            $this->handleSetLangCallback($callbackId, $user, $messageId, $nextLang);
+            return;
+        }
+
+        if (str_starts_with($data, 'set_voice:')) {
+            $nextGender = substr($data, 10);
+            $this->handleSetVoiceCallback($callbackId, $user, $messageId, $nextGender);
+            return;
+        }
+
+        if (str_starts_with($data, 'wcourse:')) {
+            $this->handleCourseCallback($callbackId, $user, $messageId, (int) substr($data, 8));
+            return;
+        }
+
+        if (str_starts_with($data, 'med_edit:')) {
+            $parts = explode(':', $data);
+            $medId = (int) ($parts[1] ?? 0);
+            $mode = (string) ($parts[2] ?? 'menu');
+            $this->handleEditMedicationCallback($callbackId, $user, $messageId, $medId, $mode);
+            return;
+        }
+
+        if ($data === 'report_export') {
+            $this->telegram->answerCallbackQuery($callbackId);
+            $this->sendDoctorExport($user);
+            return;
+        }
+
+        if ($data === 'ask_caregiver') {
+            $this->telegram->answerCallbackQuery($callbackId);
+            $this->setState($chatId, 'awaiting_caregiver', []);
+            $this->telegram->sendMessage(
+                $chatId,
+                "👨‍👩‍👧 <b>Yaqin inson Telegram ID raqamini yuboring:</b>\n\n"
+                . "3 marta eslatmaga javob bermasangiz, unga ogohlantirish yuboriladi.\n"
+                . "<i>(O‘chirish uchun <code>0</code> yuboring. Yaqin insoningiz avval @dori_time_bot ga /start bosishi kerak.)</i>",
+                $this->cancelKeyboard($this->userLang($user))
+            );
+            return;
+        }
+
+        if ($data === 'ask_quiet') {
+            $this->telegram->answerCallbackQuery($callbackId);
+            $this->setState($chatId, 'awaiting_quiet', []);
+            $this->telegram->sendMessage(
+                $chatId,
+                "🌙 <b>Jim soatlarni kiriting:</b>\n\nFormat: <code>23:00-07:00</code> (bu vaqt oralig‘ida qayta eslatmalar bezovta qilmaydi).\n<i>O‘chirish uchun <code>0</code> yuboring.</i>",
+                $this->cancelKeyboard($this->userLang($user))
+            );
+            return;
+        }
+
+        if ($data === 'preview_voice') {
+            $this->telegram->answerCallbackQuery($callbackId, '🎙');
+            $this->sendVoicePreviewSample($user);
+            return;
+        }
+
+        if ($data === 'reset_all:ask') {
+            $this->telegram->answerCallbackQuery($callbackId);
+            $this->askConfirmDeleteAll($chatId, $this->userLang($user));
+            return;
+        }
+
+        if ($data === 'reset_all:cancel') {
+            $this->telegram->answerCallbackQuery($callbackId, 'Bekor qilindi');
+            $this->telegram->editMessageText($chatId, $messageId, '✅ Ma’lumotlaringiz saqlanib qoldi.');
+            return;
+        }
+
+        if ($data === 'reset_all:confirm') {
+            $this->executeDeleteAllUserData($callbackId, $user, $messageId);
+            return;
+        }
+
+        if ($data === 'ask_phone') {
+            $this->telegram->answerCallbackQuery($callbackId);
+            $this->askPhoneContact($chatId, $this->userLang($user));
+            return;
+        }
+
+        $this->telegram->answerCallbackQuery($callbackId);
+    }
+
+    private function handleWeekdayCallback(string $callbackId, int $chatId, int $messageId, string $action): void
+    {
+        $state = $this->getState($chatId);
+        if ($state === null || $state['step'] !== 'med_days') {
+            $this->telegram->answerCallbackQuery($callbackId, 'Bu amal eskirgan. Qaytadan boshlang.');
+            return;
+        }
+
+        $payload = $state['payload'];
+        $days = Support::normalizeWeekdays(is_array($payload['days'] ?? null) ? $payload['days'] : []);
+
+        if ($action === 'all') {
+            $days = [1, 2, 3, 4, 5, 6, 7];
+        } elseif ($action === 'workdays') {
+            $days = [1, 2, 3, 4, 5];
+        } elseif ($action === 'next') {
+            if ($days === []) {
+                $this->telegram->answerCallbackQuery($callbackId, 'Kamida 1 ta kun tanlang!', true);
+                return;
+            }
+            $payload['days'] = $days;
+            $payload['times'] = is_array($payload['times'] ?? null) ? $payload['times'] : [];
+            $this->setState($chatId, 'med_times', $payload);
+            $this->telegram->answerCallbackQuery($callbackId);
+            $this->telegram->editMessageText(
+                $chatId,
+                $messageId,
+                $this->buildTimesPrompt($payload),
+                $this->buildTimesKeyboard($payload['times'])
+            );
+            return;
+        } elseif (ctype_digit($action)) {
+            $dayNum = (int) $action;
+            if ($dayNum >= 1 && $dayNum <= 7) {
+                if (in_array($dayNum, $days, true)) {
+                    $days = array_values(array_diff($days, [$dayNum]));
+                } else {
+                    $days[] = $dayNum;
+                    $days = Support::normalizeWeekdays($days);
+                }
+            }
+        }
+
+        $payload['days'] = $days;
+        $this->setState($chatId, 'med_days', $payload);
+        $this->telegram->answerCallbackQuery($callbackId);
+        $this->telegram->editMessageText(
+            $chatId,
+            $messageId,
+            $this->buildWeekdaysPrompt($payload),
+            $this->buildWeekdaysKeyboard($days)
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function handleTimeCallback(string $callbackId, array $user, int $messageId, string $action): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $state = $this->getState($chatId);
+        if ($state === null || $state['step'] !== 'med_times') {
+            $this->telegram->answerCallbackQuery($callbackId, 'Bu amal eskirgan. Qaytadan boshlang.');
+            return;
+        }
+
+        $payload = $state['payload'];
+        $times = is_array($payload['times'] ?? null) ? $payload['times'] : [];
+
+        if ($action === 'save') {
+            if ($times === []) {
+                $this->telegram->answerCallbackQuery($callbackId, 'Kamida 1 ta vaqt tanlang yoki yozing!', true);
+                return;
+            }
+            $payload['times'] = $times;
+            $payload['stock_count'] = null;
+            $this->setState($chatId, 'med_course', $payload);
+            $this->telegram->answerCallbackQuery($callbackId);
+            $this->telegram->editMessageText(
+                $chatId,
+                $messageId,
+                sprintf(
+                    "📆 <b>Necha kun ichiladi? (4/4)</b>\n\n💊 <b>%s</b> • ⏰ %s",
+                    Support::escape((string) ($payload['title'] ?? '')),
+                    Support::escape(implode(', ', $times))
+                ),
+                [
+                    'inline_keyboard' => [
+                        [
+                            ['text' => '7 kun', 'callback_data' => 'wcourse:7'],
+                            ['text' => '14 kun', 'callback_data' => 'wcourse:14'],
+                            ['text' => '30 kun', 'callback_data' => 'wcourse:30'],
+                        ],
+                        [
+                            ['text' => '♾ Doimiy (cheksiz)', 'callback_data' => 'wcourse:0'],
+                        ],
+                    ],
+                ]
+            );
+            return;
+        }
+
+        if ($action === 'clear') {
+            $times = [];
+        } elseif (preg_match('/^\d{2}:\d{2}$/', $action)) {
+            if (in_array($action, $times, true)) {
+                $times = array_values(array_diff($times, [$action]));
+            } else {
+                $times[] = $action;
+                sort($times);
+            }
+        }
+
+        $payload['times'] = $times;
+        $this->setState($chatId, 'med_times', $payload);
+        $this->telegram->answerCallbackQuery($callbackId);
+        $this->telegram->editMessageText(
+            $chatId,
+            $messageId,
+            $this->buildTimesPrompt($payload),
+            $this->buildTimesKeyboard($times)
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function handleReminderAck(string $callbackId, array $user, int $messageId, string $data): void
+    {
+        $parts = explode(':', $data);
+        if (count($parts) !== 3) {
+            $this->telegram->answerCallbackQuery($callbackId);
+            return;
+        }
+
+        [, $logRef, $action] = $parts;
+        $chatId = (int) $user['telegram_chat_id'];
+        $name = Support::escape((string) ($user['patient_name'] ?? 'foydalanuvchi'));
+
+        if ($logRef === 'test') {
+            $reply = match ($action) {
+                'taken' => "✅ Barakalla, <b>{$name}</b>! (Test tasdiq: dori ichilgani belgilandi)",
+                'snooze' => "⏰ Xo‘p, <b>{$name}</b>! (Test rejim: 10 daqiqadan keyin qayta eslatiladi)",
+                'skip' => "❌ Belgilandi (Test rejim: ichilmadi)",
+                default => 'Qabul qilindi',
+            };
+            $this->telegram->answerCallbackQuery($callbackId, 'Test javob qabul qilindi');
+            $this->telegram->editMessageText($chatId, $messageId, $reply);
+            return;
+        }
+
+        $logId = (int) $logRef;
+        $stmt = $this->pdo->prepare('SELECT * FROM reminder_logs WHERE id = :id AND user_id = :user_id');
+        $stmt->execute([':id' => $logId, ':user_id' => $user['id']]);
+        $log = $stmt->fetch();
+
+        if (!$log) {
+            $this->telegram->answerCallbackQuery($callbackId, 'Eslatma topilmadi.');
+            return;
+        }
+
+        $nowUtc = Support::nowUtc();
+        $medItems = json_decode((string) $log['medications_snapshot'], true);
+        $medTitles = is_array($medItems)
+            ? implode(', ', array_map(static fn (array $m): string => (string) ($m['title'] ?? ''), $medItems))
+            : 'Dori';
+        $lang = (string) ($user['lang'] ?? 'uz');
+
+        $result = $this->applyReminderAction($log, $action, $name, $medTitles, $lang, $nowUtc);
+        if (!$result['ok']) {
+            $this->telegram->answerCallbackQuery($callbackId, $result['toast'], true);
+            return;
+        }
+
+        $this->telegram->answerCallbackQuery($callbackId, $result['toast']);
+        $this->telegram->editMessageText($chatId, $messageId, $result['message']);
+    }
+
+    /**
+     * @param array<string, mixed> $log
+     * @return array{ok: bool, toast: string, message: string}
+     */
+    private function applyReminderAction(
+        array $log,
+        string $action,
+        string $escapedName,
+        string $medTitles,
+        string $lang,
+        string $nowUtc
+    ): array {
+        $logId = (int) $log['id'];
+        $schedTime = Support::escape((string) $log['scheduled_time']);
+        $titlesEsc = Support::escape($medTitles);
+
+        if ($action === 'taken') {
+            $upd = $this->pdo->prepare(
+                'UPDATE reminder_logs SET status = :status, next_retry_at_utc = NULL, confirmed_at_utc = :confirmed, updated_at_utc = :now WHERE id = :id'
+            );
+            $upd->execute([
+                ':status' => 'taken',
+                ':confirmed' => $nowUtc,
+                ':now' => $nowUtc,
+                ':id' => $logId,
+            ]);
+
+            $snapshot = json_decode((string) $log['medications_snapshot'], true);
+            $lowAlerts = Support::decrementStockFromSnapshot(
+                $this->pdo,
+                (int) $log['user_id'],
+                is_array($snapshot) ? $snapshot : []
+            );
+            $alertText = '';
+            foreach ($lowAlerts as $al) {
+                $t = Support::escape($al['title']);
+                $alertText .= $lang === 'ru'
+                    ? "\n\n⚠️ <b>Заканчивается:</b> {$t} (осталось {$al['stock_count']} шт., ~{$al['days_left']} дн.)"
+                    : "\n\n⚠️ <b>Dori tugayapti:</b> {$t} ({$al['stock_count']} dona qoldi, ~{$al['days_left']} kunlik)";
+            }
+
+            return [
+                'ok' => true,
+                'toast' => $lang === 'ru' ? 'Отмечено! Будьте здоровы!' : 'Barakalla! Sog‘ bo‘ling!',
+                'message' => ($lang === 'ru'
+                    ? "✅ Отлично, <b>{$escapedName}</b>!\n\n<b>{$titlesEsc}</b> ({$schedTime}) отмечено как принятое. Будьте здоровы!"
+                    : "✅ Barakalla, <b>{$escapedName}</b>!\n\n<b>{$titlesEsc}</b> ({$schedTime}) ichilgani belgilandi. Sog‘ bo‘ling!") . $alertText,
+            ];
+        }
+
+        if ($action === 'snooze') {
+            $snoozeMin = Env::getInt('REMINDER_SNOOZE_MIN', 10);
+            $snoozeCount = (int) $log['snooze_count'] + 1;
+            if ($snoozeCount > 2) {
+                return [
+                    'ok' => false,
+                    'toast' => $lang === 'ru' ? 'Можно отложить максимум 2 раза.' : 'Maksimal 2 marta kechiktirish mumkin.',
+                    'message' => '',
+                ];
+            }
+            $nextRetryUtc = gmdate('Y-m-d H:i:s', time() + ($snoozeMin * 60));
+            $upd = $this->pdo->prepare(
+                'UPDATE reminder_logs SET status = :status, snooze_count = :sc, next_retry_at_utc = :next, updated_at_utc = :now WHERE id = :id'
+            );
+            $upd->execute([
+                ':status' => 'snoozed',
+                ':sc' => $snoozeCount,
+                ':next' => $nextRetryUtc,
+                ':now' => $nowUtc,
+                ':id' => $logId,
+            ]);
+            return [
+                'ok' => true,
+                'toast' => $lang === 'ru' ? "Напомню через {$snoozeMin} мин" : "{$snoozeMin} daqiqadan keyin eslataman",
+                'message' => $lang === 'ru'
+                    ? "⏰ Хорошо, <b>{$escapedName}</b>! Напомню принять <b>{$titlesEsc}</b> через {$snoozeMin} минут."
+                    : "⏰ Xo‘p, <b>{$escapedName}</b>! <b>{$titlesEsc}</b> ni ichishni {$snoozeMin} daqiqadan keyin yana eslataman.",
+            ];
+        }
+
+        if ($action === 'skip') {
+            $upd = $this->pdo->prepare(
+                'UPDATE reminder_logs SET status = :status, next_retry_at_utc = NULL, confirmed_at_utc = :confirmed, updated_at_utc = :now WHERE id = :id'
+            );
+            $upd->execute([
+                ':status' => 'skipped',
+                ':confirmed' => $nowUtc,
+                ':now' => $nowUtc,
+                ':id' => $logId,
+            ]);
+            return [
+                'ok' => true,
+                'toast' => $lang === 'ru' ? 'Отмечено как пропущенное' : 'Ichilmadi deb belgilandi',
+                'message' => $lang === 'ru'
+                    ? "❌ <b>{$escapedName}</b>, <b>{$titlesEsc}</b> ({$schedTime}) — отмечено как не принято."
+                    : "❌ <b>{$escapedName}</b>, <b>{$titlesEsc}</b> ({$schedTime}) — bugun ichilmadi deb belgilandi.",
+            ];
+        }
+
+        return ['ok' => false, 'toast' => 'OK', 'message' => ''];
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function sendMedicationList(array $user): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $lang = $this->userLang($user);
+        $stmt = $this->pdo->prepare('SELECT * FROM medications WHERE user_id = :uid ORDER BY id ASC');
+        $stmt->execute([':uid' => $user['id']]);
+        $meds = $stmt->fetchAll();
+
+        if ($meds === []) {
+            $empty = match ($lang) {
+                'ru' => "Лекарства ещё не добавлены.\n\nНажмите <b>«💊 Добавить лекарство»</b> или отправьте 🎙 голосовое сообщение.",
+                'en' => "No medicines added yet.\n\nTap <b>“💊 Add medicine”</b> or send a 🎙 voice message.",
+                default => "Hozircha hech qanday dori kiritilmagan.\n\nQo‘shish uchun <b>«💊 Dori qo‘shish»</b> tugmasini bosing yoki 🎙 ovozli xabar yuboring.",
+            };
+            $this->telegram->sendMessage($chatId, $empty, $this->mainMenuKeyboard($lang));
+            return;
+        }
+
+        $header = match ($lang) {
+            'ru' => sprintf("📋 <b>%s — список лекарств:</b>", Support::escape((string) $user['patient_name'])),
+            'en' => sprintf("📋 <b>%s — medicines:</b>", Support::escape((string) $user['patient_name'])),
+            default => sprintf("📋 <b>%s — dorilar ro‘yxati:</b>", Support::escape((string) $user['patient_name'])),
+        };
+        $this->telegram->sendMessage($chatId, $header, $this->mainMenuKeyboard($lang));
+
+        $timeStmt = $this->pdo->prepare('SELECT time_local FROM medication_times WHERE medication_id = :mid ORDER BY time_local ASC');
+        foreach ($meds as $idx => $med) {
+            $timeStmt->execute([':mid' => $med['id']]);
+            $times = array_column($timeStmt->fetchAll(), 'time_local');
+            $built = $this->buildMedicationCard($med, $times, $lang);
+            $this->telegram->sendMessage(
+                $chatId,
+                sprintf("<b>%d.</b> %s", $idx + 1, $built['text']),
+                $built['markup']
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $med
+     * @param array<int, string> $times
+     * @return array{text: string, markup: array<string, mixed>}
+     */
+    private function buildMedicationCard(array $med, array $times, string $lang): array
+    {
+        $isActive = (int) $med['is_active'] === 1;
+        $statusBadge = $isActive
+            ? ($lang === 'ru' ? '🟢 Активно' : ($lang === 'en' ? '🟢 Active' : '🟢 Faol'))
+            : ($lang === 'ru' ? '⏸ Пауза' : ($lang === 'en' ? '⏸ Paused' : '⏸ To‘xtatilgan'));
+
+        $card = sprintf("<b>%s</b> (%s)\n", Support::escape((string) $med['title']), $statusBadge);
+        if (!empty($med['dose_text'])) {
+            $doseLbl = $lang === 'ru' ? 'Доза' : ($lang === 'en' ? 'Dose' : 'Doza');
+            $card .= sprintf("📝 %s: %s\n", $doseLbl, Support::escape((string) $med['dose_text']));
+        }
+        $daysLbl = $lang === 'ru' ? 'Дни' : ($lang === 'en' ? 'Days' : 'Kunlar');
+        $timeLbl = $lang === 'ru' ? 'Время' : ($lang === 'en' ? 'Times' : 'Vaqtlar');
+        $card .= sprintf("📅 %s: %s\n", $daysLbl, Support::escape(Support::formatWeekdays((string) $med['weekdays_csv'], $lang)));
+        $card .= sprintf("⏰ %s: %s", $timeLbl, Support::escape(implode(', ', $times)));
+        if ($med['stock_count'] !== null) {
+            $sc = (int) $med['stock_count'];
+            $days = Support::normalizeWeekdays(explode(',', (string) $med['weekdays_csv']));
+            $est = Support::stockEstimate($sc, $days, $times);
+            $badge = $est['is_low_stock'] ? '⚠️' : '📦';
+            $stockLbl = $lang === 'ru' ? 'Остаток' : ($lang === 'en' ? 'Stock' : 'Qoldiq');
+            $unit = $lang === 'ru' ? 'шт.' : ($lang === 'en' ? 'pcs' : 'dona');
+            $dayWord = $lang === 'ru' ? 'дн.' : ($lang === 'en' ? 'd' : 'kun');
+            $card .= sprintf("\n%s %s: <b>%d %s</b>%s", $badge, $stockLbl, $sc, $unit, $est['days_left'] !== null ? " (~{$est['days_left']} {$dayWord})" : '');
+        }
+
+        if (!empty($med['end_date'])) {
+            $courseLbl = $lang === 'ru' ? 'Курс до' : ($lang === 'en' ? 'Until' : 'Kurs muddati');
+            $card .= sprintf("\n📆 %s: <b>%s</b>", $courseLbl, Support::escape((string) $med['end_date']));
+        }
+
+        $toggleText = $isActive
+            ? ($lang === 'ru' ? '⏸ Пауза' : ($lang === 'en' ? '⏸ Pause' : '⏸ To‘xtatish'))
+            : ($lang === 'ru' ? '▶️ Включить' : ($lang === 'en' ? '▶️ Resume' : '▶️ Yoqish'));
+        $editText = $lang === 'ru' ? '✏️ Изменить' : ($lang === 'en' ? '✏️ Edit' : '✏️ Tahrirlash');
+        $delText = $lang === 'ru' ? '🗑 Удалить' : ($lang === 'en' ? '🗑 Delete' : '🗑 O‘chirish');
+        $buttons = [
+            [
+                ['text' => $toggleText, 'callback_data' => 'med_toggle:' . $med['id']],
+                ['text' => $editText, 'callback_data' => 'med_edit:' . $med['id'] . ':menu'],
+                ['text' => $delText, 'callback_data' => 'med_delete:' . $med['id']],
+            ],
+        ];
+        $buttons[] = [
+            [
+                'text' => $med['stock_count'] !== null
+                    ? ($lang === 'ru' ? '➕ Пополнить +10 шт.' : ($lang === 'en' ? '➕ Restock +10' : '➕ Qoldiq +10 dona'))
+                    : ($lang === 'ru' ? '📦 Указать остаток (+10)' : ($lang === 'en' ? '📦 Start stock (+10)' : '📦 Qoldiq belgilash (+10)')),
+                'callback_data' => 'med_restock:' . $med['id'] . ':10',
+            ],
+        ];
+
+        return ['text' => $card, 'markup' => ['inline_keyboard' => $buttons]];
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function toggleMedication(string $callbackId, array $user, int $messageId, int $medId): void
+    {
+        $lang = $this->userLang($user);
+        $stmt = $this->pdo->prepare('SELECT * FROM medications WHERE id = :id AND user_id = :uid');
+        $stmt->execute([':id' => $medId, ':uid' => $user['id']]);
+        $med = $stmt->fetch();
+        if (!$med) {
+            $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Не найдено.' : ($lang === 'en' ? 'Not found.' : 'Dori topilmadi.'));
+            return;
+        }
+
+        $nextActive = ((int) $med['is_active'] === 1) ? 0 : 1;
+        $upd = $this->pdo->prepare('UPDATE medications SET is_active = :active, updated_at = :now WHERE id = :id');
+        $upd->execute([':active' => $nextActive, ':now' => Support::nowUtc(), ':id' => $medId]);
+        $med['is_active'] = $nextActive;
+
+        $msg = $nextActive === 1
+            ? ($lang === 'ru' ? 'Включено ▶️' : ($lang === 'en' ? 'Resumed ▶️' : 'Dori eslatmasi yoqildi ▶️'))
+            : ($lang === 'ru' ? 'На паузе ⏸' : ($lang === 'en' ? 'Paused ⏸' : 'Dori eslatmasi to‘xtatildi ⏸'));
+        $this->telegram->answerCallbackQuery($callbackId, $msg);
+
+        $timeStmt = $this->pdo->prepare('SELECT time_local FROM medication_times WHERE medication_id = :mid ORDER BY time_local ASC');
+        $timeStmt->execute([':mid' => $medId]);
+        $times = array_column($timeStmt->fetchAll(), 'time_local');
+        $built = $this->buildMedicationCard($med, $times, $lang);
+        $this->telegram->editMessageText((int) $user['telegram_chat_id'], $messageId, $built['text'], $built['markup']);
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function restockMedication(string $callbackId, array $user, int $messageId, int $medId, int $delta): void
+    {
+        $lang = $this->userLang($user);
+        $stmt = $this->pdo->prepare('SELECT * FROM medications WHERE id = :id AND user_id = :uid');
+        $stmt->execute([':id' => $medId, ':uid' => $user['id']]);
+        $med = $stmt->fetch();
+        if (!$med) {
+            $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Не найдено.' : ($lang === 'en' ? 'Not found.' : 'Dori topilmadi.'));
+            return;
+        }
+
+        $nextStock = max(0, (int) ($med['stock_count'] ?? 0) + $delta);
+        $upd = $this->pdo->prepare('UPDATE medications SET stock_count = :sc, updated_at = :now WHERE id = :id');
+        $upd->execute([':sc' => $nextStock, ':now' => Support::nowUtc(), ':id' => $medId]);
+        $med['stock_count'] = $nextStock;
+
+        $toast = $lang === 'ru'
+            ? "Остаток: {$nextStock} шт."
+            : ($lang === 'en' ? "Stock: {$nextStock} pcs" : "Qoldiq: {$nextStock} dona");
+        $this->telegram->answerCallbackQuery($callbackId, $toast);
+
+        $timeStmt = $this->pdo->prepare('SELECT time_local FROM medication_times WHERE medication_id = :mid ORDER BY time_local ASC');
+        $timeStmt->execute([':mid' => $medId]);
+        $times = array_column($timeStmt->fetchAll(), 'time_local');
+        $built = $this->buildMedicationCard($med, $times, $lang);
+        $this->telegram->editMessageText((int) $user['telegram_chat_id'], $messageId, $built['text'], $built['markup']);
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function deleteMedication(string $callbackId, array $user, int $messageId, int $medId): void
+    {
+        $titleStmt = $this->pdo->prepare('SELECT title FROM medications WHERE id = :id AND user_id = :uid');
+        $titleStmt->execute([':id' => $medId, ':uid' => $user['id']]);
+        $title = (string) ($titleStmt->fetchColumn() ?: 'Dori');
+
+        $stmt = $this->pdo->prepare('DELETE FROM medications WHERE id = :id AND user_id = :uid');
+        $stmt->execute([':id' => $medId, ':uid' => $user['id']]);
+
+        $this->telegram->answerCallbackQuery($callbackId, 'Dori o‘chirildi 🗑');
+        $this->telegram->editMessageText(
+            (int) $user['telegram_chat_id'],
+            $messageId,
+            sprintf('🗑 <i>«%s» o‘chirildi.</i>', Support::escape($title))
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function sendDailyReport(array $user): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $localNow = Support::userLocalNow((string) $user['timezone']);
+        $todayDate = $localNow->format('Y-m-d');
+        $todayWeekday = (int) $localNow->format('N');
+
+        // Fetch active meds for today
+        $stmt = $this->pdo->prepare(
+            'SELECT m.id, m.title, m.dose_text, m.weekdays_csv, mt.time_local
+             FROM medications m
+             INNER JOIN medication_times mt ON mt.medication_id = m.id
+             WHERE m.user_id = :uid AND m.is_active = 1
+             ORDER BY mt.time_local ASC, m.id ASC'
+        );
+        $stmt->execute([':uid' => $user['id']]);
+        $rows = $stmt->fetchAll();
+
+        $slots = [];
+        foreach ($rows as $row) {
+            $days = Support::normalizeWeekdays(explode(',', (string) $row['weekdays_csv']));
+            if (!in_array($todayWeekday, $days, true)) {
+                continue;
+            }
+            $time = (string) $row['time_local'];
+            $slots[$time][] = $row;
+        }
+
+        // Fetch today's reminder logs
+        $logStmt = $this->pdo->prepare(
+            'SELECT scheduled_time, status FROM reminder_logs WHERE user_id = :uid AND scheduled_date = :d'
+        );
+        $logStmt->execute([':uid' => $user['id'], ':d' => $todayDate]);
+        $statusByTime = [];
+        foreach ($logStmt->fetchAll() as $log) {
+            $statusByTime[(string) $log['scheduled_time']] = (string) $log['status'];
+        }
+
+        $name = Support::escape((string) $user['patient_name']);
+        $labels = Support::weekdayLabels();
+        $lines = [
+            sprintf("📊 <b>Bugungi jadval (%s, %s)</b>", $todayDate, $labels[$todayWeekday]),
+            sprintf("👤 <b>Bemor:</b> %s", $name),
+            '',
+        ];
+
+        if ($slots === []) {
+            $lines[] = 'Bugun uchun rejalashtirilgan dori yo‘q.';
+        } else {
+            foreach ($slots as $time => $items) {
+                $status = $statusByTime[$time] ?? 'pending';
+                $icon = match ($status) {
+                    'taken' => '✅ Ichilgan',
+                    'skipped' => '❌ Ichilmagan',
+                    'snoozed' => '⏰ Kechiktirilgan',
+                    'missed' => '⚠️ Javob berilmagan',
+                    'sent' => '📩 Yuborilgan (javob kutilmoqda)',
+                    default => '⏳ Rejada',
+                };
+                $names = implode(', ', array_map(static fn (array $m): string => Support::escape((string) $m['title']), $items));
+                $lines[] = sprintf('• <b>%s</b> — %s (%s)', Support::escape((string) $time), $names, $icon);
+            }
+        }
+
+        // 7-day summary
+        $sinceDate = $localNow->modify('-6 days')->format('Y-m-d');
+        $statStmt = $this->pdo->prepare(
+            'SELECT status, COUNT(*) AS cnt FROM reminder_logs WHERE user_id = :uid AND scheduled_date >= :since GROUP BY status'
+        );
+        $statStmt->execute([':uid' => $user['id'], ':since' => $sinceDate]);
+        $total = 0;
+        $taken = 0;
+        foreach ($statStmt->fetchAll() as $st) {
+            $cnt = (int) $st['cnt'];
+            $total += $cnt;
+            if ($st['status'] === 'taken') {
+                $taken += $cnt;
+            }
+        }
+
+        $lines[] = '';
+        if ($total > 0) {
+            $pct = (int) round(($taken / $total) * 100);
+            $lines[] = sprintf('📈 <b>Oxirgi 7 kun:</b> %d/%d (%d%%) vaqtida ichilgan.', $taken, $total, $pct);
+        } else {
+            $lines[] = '📈 <b>Oxirgi 7 kun:</b> Hali eslatmalar tarixi yo‘q.';
+        }
+
+        $since30 = $localNow->modify('-29 days')->format('Y-m-d');
+        $stat30 = $this->pdo->prepare(
+            'SELECT status, COUNT(*) AS cnt FROM reminder_logs WHERE user_id = :uid AND scheduled_date >= :since GROUP BY status'
+        );
+        $stat30->execute([':uid' => $user['id'], ':since' => $since30]);
+        $t30 = 0; $ok30 = 0;
+        foreach ($stat30->fetchAll() as $st30) {
+            $t30 += (int) $st30['cnt'];
+            if ($st30['status'] === 'taken') $ok30 += (int) $st30['cnt'];
+        }
+        if ($t30 > 0) {
+            $pct30 = (int) round(($ok30 / $t30) * 100);
+            $lines[] = sprintf('🗓 <b>Oxirgi 30 kun:</b> %d/%d (%d%%)', $ok30, $t30, $pct30);
+        }
+
+        $this->telegram->sendMessage($chatId, implode("\n", $lines), [
+            'inline_keyboard' => [
+                [['text' => '📄 Shifokor uchun jadval', 'callback_data' => 'report_export']],
+            ],
+        ]);
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function sendTestReminder(array $user): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $stmt = $this->pdo->prepare(
+            'SELECT title, dose_text FROM medications WHERE user_id = :uid AND is_active = 1 ORDER BY id ASC LIMIT 2'
+        );
+        $stmt->execute([':uid' => $user['id']]);
+        $items = $stmt->fetchAll();
+
+        if ($items === []) {
+            $items = [
+                ['title' => 'Kardiomagnil (namuna)', 'dose_text' => '1 ta tabletka, ovqatdan keyin'],
+            ];
+        }
+
+        $lang = $this->userLang($user);
+        $text = Support::buildReminderMessage((string) $user['patient_name'], $items, 1, true, $lang);
+        $this->telegram->sendMessage($chatId, $text, Support::reminderKeyboard('test', $lang));
+
+        // Send fluent AI neural voice message right after the text reminder (auto male/female from name)
+        try {
+            $preferredGender = (string) ($user['voice_gender'] ?? 'auto');
+            $gender = in_array($preferredGender, ['male', 'female'], true)
+                ? $preferredGender
+                : $this->voiceService->detectGenderFromName((string) $user['patient_name']);
+            $script = $this->voiceService->buildCallScript((string) $user['patient_name'], $items, $lang);
+            $audio = $this->voiceService->synthesizeNeuralAudio($script, $lang, $gender);
+            if ($audio !== null && is_file($audio['path'])) {
+                $title = $lang === 'ru' ? 'Голосовое напоминание (тест)' : ($lang === 'en' ? 'Voice reminder (test)' : 'AI ovozli eslatma (test)');
+                $this->telegram->sendAudio($chatId, $audio['path'], '', $title, 'Dori Vaqti AI');
+            }
+        } catch (Throwable $e) {
+            error_log('[DoriBot] Test voice reminder skipped: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     * @param array<string, mixed> $contact
+     */
+    private function handleContactMessage(array $user, array $contact): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $lang = $this->userLang($user);
+        $phone = preg_replace('/[^\d+]/', '', (string) ($contact['phone_number'] ?? '')) ?? '';
+        if ($phone === '') {
+            return;
+        }
+        if (!str_starts_with($phone, '+')) {
+            $phone = '+' . $phone;
+        }
+        $upd = $this->pdo->prepare('UPDATE users SET phone = :phone, updated_at = :now WHERE id = :id');
+        $upd->execute([':phone' => $phone, ':now' => Support::nowUtc(), ':id' => $user['id']]);
+        $user['phone'] = $phone;
+        if (empty($user['patient_name'])) {
+            $this->askForPatientName($chatId, true);
+            return;
+        }
+        $this->clearState($chatId);
+        $msg = match ($lang) {
+            'ru' => "✅ Номер телефона сохранён: <b>{$phone}</b>",
+            'en' => "✅ Phone number saved: <b>{$phone}</b>",
+            default => "✅ Telefon raqamingiz saqlandi: <b>{$phone}</b>",
+        };
+        $this->telegram->sendMessage($chatId, $msg, $this->mainMenuKeyboard($lang));
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function sendSettings(array $user, int $editMessageId = 0): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $lang = $this->userLang($user);
+        $voiceGender = (string) ($user['voice_gender'] ?? 'auto');
+        $phone = !empty($user['phone']) ? Support::escape((string) $user['phone']) : ($lang === 'ru' ? 'не указан' : ($lang === 'en' ? 'not set' : 'kiritilmagan'));
+
+        $langName = match ($lang) {
+            'ru' => '🇷🇺 Русский',
+            'en' => '🇬🇧 English',
+            default => '🇺🇿 O‘zbekcha',
+        };
+        $voiceName = match ($voiceGender) {
+            'male' => $lang === 'ru' ? '👨 Мужской' : ($lang === 'en' ? '👨 Male' : '👨 Erkak'),
+            'female' => $lang === 'ru' ? '👩 Женский' : ($lang === 'en' ? '👩 Female' : '👩 Ayol'),
+            default => $lang === 'ru' ? '✨ Авто (по имени)' : ($lang === 'en' ? '✨ Auto (by name)' : '✨ Avto (ismga qarab)'),
+        };
+
+        $cgLabel = !empty($user['caregiver_chat_id']) ? '<code>' . (int) $user['caregiver_chat_id'] . '</code>' : ($lang === 'ru' ? 'нет' : ($lang === 'en' ? 'none' : 'biriktirilmagan'));
+        $quietLabel = (!empty($user['quiet_start']) && !empty($user['quiet_end'])) ? Support::escape($user['quiet_start'] . '–' . $user['quiet_end']) : ($lang === 'ru' ? 'выкл.' : ($lang === 'en' ? 'off' : 'o‘chiq'));
+
+        $text = match ($lang) {
+            'ru' => "⚙️ <b>Настройки</b>\n\n"
+                . "🌐 <b>Язык:</b> {$langName}\n"
+                . "🎙 <b>Голос AI:</b> {$voiceName}\n"
+                . "📱 <b>Телефон:</b> {$phone}\n"
+                . "🌙 <b>Тихие часы:</b> {$quietLabel}\n"
+                . "👨‍👩‍👧 <b>Близкий человек:</b> {$cgLabel}",
+            'en' => "⚙️ <b>Settings</b>\n\n"
+                . "🌐 <b>Language:</b> {$langName}\n"
+                . "🎙 <b>AI voice:</b> {$voiceName}\n"
+                . "📱 <b>Phone:</b> {$phone}\n"
+                . "🌙 <b>Quiet hours:</b> {$quietLabel}\n"
+                . "👨‍👩‍👧 <b>Caregiver ID:</b> {$cgLabel}",
+            default => "⚙️ <b>Sozlamalar</b>\n\n"
+                . "🌐 <b>Til:</b> {$langName}\n"
+                . "🎙 <b>AI ovoz turi:</b> {$voiceName}\n"
+                . "📱 <b>Telefon:</b> {$phone}\n"
+                . "🌙 <b>Jim soatlar:</b> {$quietLabel}\n"
+                . "👨‍👩‍👧 <b>Yaqin inson:</b> {$cgLabel}",
+        };
+
+        $mark = static fn (bool $active, string $label): string => $active ? "✅ {$label}" : $label;
+        $rows = [
+            [
+                ['text' => $mark($lang === 'uz', '🇺🇿 UZ'), 'callback_data' => 'set_lang:uz'],
+                ['text' => $mark($lang === 'ru', '🇷🇺 RU'), 'callback_data' => 'set_lang:ru'],
+                ['text' => $mark($lang === 'en', '🇬🇧 EN'), 'callback_data' => 'set_lang:en'],
+            ],
+            [
+                ['text' => $mark($voiceGender === 'auto', $lang === 'ru' ? 'Авто' : ($lang === 'en' ? 'Auto' : 'Avto')), 'callback_data' => 'set_voice:auto'],
+                ['text' => $mark($voiceGender === 'male', $lang === 'ru' ? 'Муж.' : ($lang === 'en' ? 'Male' : 'Erkak')), 'callback_data' => 'set_voice:male'],
+                ['text' => $mark($voiceGender === 'female', $lang === 'ru' ? 'Жен.' : ($lang === 'en' ? 'Female' : 'Ayol')), 'callback_data' => 'set_voice:female'],
+            ],
+            [
+                ['text' => $lang === 'ru' ? '🎙 Прослушать голос' : ($lang === 'en' ? '🎙 Preview voice' : '🎙 Ovozni eshitish'), 'callback_data' => 'preview_voice'],
+                ['text' => $lang === 'ru' ? '🌙 Тихие часы' : ($lang === 'en' ? '🌙 Quiet hours' : '🌙 Jim soatlar'), 'callback_data' => 'ask_quiet'],
+            ],
+            [
+                ['text' => $lang === 'ru' ? '👨‍👩‍👧 Близкий' : ($lang === 'en' ? '👨‍👩‍👧 Caregiver' : '👨‍👩‍👧 Yaqin inson'), 'callback_data' => 'ask_caregiver'],
+                ['text' => $lang === 'ru' ? '📱 Телефон' : ($lang === 'en' ? '📱 Phone' : '📱 Telefon'), 'callback_data' => 'ask_phone'],
+            ],
+        ];
+        $miniAppUrl = trim(Env::get('MINIAPP_URL', ''));
+        if (str_starts_with($miniAppUrl, 'https://')) {
+            $rows[] = [
+                [
+                    'text' => $lang === 'ru' ? '📱 Открыть мини-приложение' : ($lang === 'en' ? '📱 Open Mini App' : '📱 Mini ilovani ochish'),
+                    'web_app' => ['url' => $miniAppUrl],
+                ],
+            ];
+        }
+        $rows[] = [
+            [
+                'text' => $lang === 'ru' ? '🗑 Удалить все данные' : ($lang === 'en' ? '🗑 Delete all data' : '🗑 Hammasini o‘chirish'),
+                'callback_data' => 'reset_all:ask',
+            ],
+        ];
+        $markup = ['inline_keyboard' => $rows];
+
+        if ($editMessageId > 0) {
+            $this->telegram->editMessageText($chatId, $editMessageId, $text, $markup);
+        } else {
+            $this->telegram->sendMessage($chatId, $text, $markup);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function handleSetLangCallback(string $callbackId, array $user, int $messageId, string $nextLang): void
+    {
+        $lang = in_array($nextLang, ['uz', 'ru', 'en'], true) ? $nextLang : 'uz';
+        $current = $this->userLang($user);
+        $toast = match ($lang) {
+            'ru' => 'Язык: Русский',
+            'en' => 'Language: English',
+            default => 'Til: O‘zbekcha',
+        };
+        $this->telegram->answerCallbackQuery($callbackId, $toast);
+        if ($lang === $current) {
+            return;
+        }
+        $this->updateUserLanguage((int) $user['id'], $lang);
+        $user['lang'] = $lang;
+        $this->sendSettings($user, $messageId);
+        $this->telegram->sendMessage(
+            (int) $user['telegram_chat_id'],
+            $lang === 'ru' ? 'Меню обновлено!' : ($lang === 'en' ? 'Menu updated!' : 'Menyu yangilandi!'),
+            $this->mainMenuKeyboard($lang)
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function handleSetVoiceCallback(string $callbackId, array $user, int $messageId, string $nextGender): void
+    {
+        $gender = in_array($nextGender, ['auto', 'male', 'female'], true) ? $nextGender : 'auto';
+        $current = (string) ($user['voice_gender'] ?? 'auto');
+        $this->telegram->answerCallbackQuery($callbackId, 'OK');
+        if ($gender === $current) {
+            return;
+        }
+        $upd = $this->pdo->prepare('UPDATE users SET voice_gender = :vg, updated_at = :now WHERE id = :id');
+        $upd->execute([':vg' => $gender, ':now' => Support::nowUtc(), ':id' => $user['id']]);
+        $user['voice_gender'] = $gender;
+        $this->sendSettings($user, $messageId);
+    }
+
+    private function askPhoneContact(int $chatId, string $lang): void
+    {
+        $btn = $lang === 'ru' ? '📱 Отправить мой номер' : ($lang === 'en' ? '📱 Send my phone number' : '📱 Raqamimni yuborish');
+        $cancel = $lang === 'ru' ? '❌ Отмена' : ($lang === 'en' ? '❌ Cancel' : '❌ Bekor qilish');
+        $prompt = match ($lang) {
+            'ru' => 'Нажмите кнопку ниже, чтобы привязать номер телефона:',
+            'en' => 'Tap the button below to share your phone number:',
+            default => 'Telefon raqamingizni ulash uchun pastdagi tugmani bosing:',
+        };
+        $this->telegram->sendMessage($chatId, $prompt, [
+            'keyboard' => [
+                [['text' => $btn, 'request_contact' => true]],
+                [['text' => $cancel]],
+            ],
+            'resize_keyboard' => true,
+            'one_time_keyboard' => true,
+        ]);
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function userLang(array $user): string
+    {
+        $lang = (string) ($user['lang'] ?? 'uz');
+        return in_array($lang, ['uz', 'ru', 'en'], true) ? $lang : 'uz';
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     * @param array<string, mixed> $message
+     */
+    private function handleVoiceMessage(array $user, array $message): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $lang = (string) ($user['lang'] ?? 'uz');
+
+        if (!$this->stt->isConfigured()) {
+            $this->telegram->sendMessage(
+                $chatId,
+                "🎙 <b>Ovozni matnga o‘girish (STT) hali ulanmagan.</b>\n\n"
+                . ".env fayliga kamida bitta kalit qo‘shing:\n"
+                . "• <code>UZBEKVOICE_API_KEY=...</code> (o‘zbekcha/ruscha STT)\n"
+                . "• va/yoki <code>GEMINI_API_KEY=...</code> yoki <code>OPENAI_API_KEY=...</code>",
+                empty($user['patient_name']) ? ['remove_keyboard' => true] : $this->mainMenuKeyboard()
+            );
+            return;
+        }
+
+        $voice = is_array($message['voice'] ?? null)
+            ? $message['voice']
+            : (is_array($message['audio'] ?? null) ? $message['audio'] : []);
+        $fileId = (string) ($voice['file_id'] ?? '');
+        $mimeType = (string) ($voice['mime_type'] ?? 'audio/ogg');
+
+        if ($fileId === '') {
+            $this->telegram->sendMessage($chatId, 'Ovozli xabarni o‘qib bo‘lmadi. Qayta yuboring.');
+            return;
+        }
+
+        // Give instant visual feedback (~117ms) while audio downloads and transcribes
+        $statusMsgId = 0;
+        try {
+            $statusRes = $this->telegram->sendMessage(
+                $chatId,
+                $lang === 'ru' ? '🎙 Слушаю голосовое…' : '🎙 Ovoz o‘qilmoqda…'
+            );
+            $statusMsgId = (int) ($statusRes['result']['message_id'] ?? 0);
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        $ext = match (true) {
+            str_contains($mimeType, 'mpeg'), str_contains($mimeType, 'mp3') => 'mp3',
+            str_contains($mimeType, 'wav') => 'wav',
+            str_contains($mimeType, 'mp4'), str_contains($mimeType, 'm4a') => 'm4a',
+            default => 'ogg',
+        };
+        $tmpFile = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'tmp'
+            . DIRECTORY_SEPARATOR . sprintf('voice_%d_%s.%s', $chatId, uniqid('', true), $ext);
+
+        try {
+            $this->telegram->downloadFileTo($fileId, $tmpFile);
+            $sttRes = $this->stt->transcribe($tmpFile, $mimeType, $lang);
+        } catch (Throwable $e) {
+            error_log('[DoriBot] Voice STT error: ' . $e->getMessage());
+            $errText = $lang === 'ru'
+                ? 'Не удалось распознать голос. Попробуйте сказать чётче или напишите текстом.'
+                : 'Ovozni tanib bo‘lmadi. Iltimos, aniqroq gapirib qayta yuboring yoki matn bilan yozing.';
+            if ($statusMsgId > 0) {
+                $this->telegram->editMessageText($chatId, $statusMsgId, $errText);
+            } else {
+                $this->telegram->sendMessage($chatId, $errText);
+            }
+            return;
+        } finally {
+            if (is_file($tmpFile)) {
+                @unlink($tmpFile);
+            }
+        }
+
+        $transcript = $sttRes['text'];
+        $state = $this->getState($chatId);
+
+        if ($state !== null && $state['step'] === 'awaiting_name') {
+            if ($statusMsgId > 0) {
+                $this->telegram->editMessageText($chatId, $statusMsgId, sprintf('🎙 <i>«%s»</i>', Support::escape($transcript)));
+            }
+            $this->handleStateInput($user, 'awaiting_name', $state['payload'], $transcript);
+            return;
+        }
+
+        if ($state !== null && $state['step'] === 'voice_recipe_times') {
+            $parsedTimes = Support::parseTimesInput($transcript);
+            if ($parsedTimes === []) {
+                $parsed = $this->recipeParser->parse($transcript, $lang, false);
+                $parsedTimes = $parsed['medications'][0]['times'] ?? [];
+            }
+            if ($parsedTimes === []) {
+                $txt = sprintf("🎙 <i>%s</i>\n\n⏰ Vaqtni tushuna olmadim. Masalan: <code>09:00, 21:00</code> deb yozing.", Support::escape($transcript));
+                if ($statusMsgId > 0) {
+                    $this->telegram->editMessageText($chatId, $statusMsgId, $txt);
+                } else {
+                    $this->telegram->sendMessage($chatId, $txt);
+                }
+                return;
+            }
+            $this->attachTimesAndSendVoicePreview($user, $state['payload'], $parsedTimes, $statusMsgId);
+            return;
+        }
+
+        if ($this->isDeleteAllCommand($transcript)) {
+            if ($statusMsgId > 0) {
+                $this->telegram->editMessageText($chatId, $statusMsgId, sprintf('🎙 <i>«%s»</i>', Support::escape($transcript)));
+            }
+            $this->askConfirmDeleteAll($chatId, $lang);
+            return;
+        }
+
+        if ($this->tryHandleNaturalInput($user, $transcript, true, $statusMsgId)) {
+            return;
+        }
+
+        $fallbackTxt = sprintf(
+            "🎙 <b>Siz aytdingiz:</b> «%s»\n\n"
+            . "Retsept kiritish uchun dori nomi, kunlari va vaqtini ayting.\n"
+            . "<i>Namuna: «Kardiomagnil 1 ta tabletka ovqatdan keyin, har kuni ertalab 9 da va kechqurun 9 da»</i>",
+            Support::escape($transcript)
+        );
+        if ($statusMsgId > 0) {
+            $this->telegram->editMessageText($chatId, $statusMsgId, $fallbackTxt);
+        } else {
+            $this->telegram->sendMessage(
+                $chatId,
+                $fallbackTxt,
+                empty($user['patient_name']) ? ['remove_keyboard' => true] : $this->mainMenuKeyboard()
+            );
+        }
+    }
+
+    /**
+     * Parses spoken or naturally typed recipes and reminder replies in Uzbek or Russian.
+     *
+     * @param array<string, mixed> $user
+     */
+    private function tryHandleNaturalInput(array $user, string $text, bool $fromVoice, int $replaceMessageId = 0): bool
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $currentLang = (string) ($user['lang'] ?? 'uz');
+        $pendingLog = $this->findLatestPendingReminder((int) $user['id']);
+
+        $parsed = $this->recipeParser->parse($text, $currentLang, $pendingLog !== null);
+        // Keep the user's explicit language setting (do not silently override EN/RU back to UZ)
+        $lang = $currentLang;
+
+        // 1) Emergency / SOS or reminder confirmation
+        if ($parsed['intent'] === 'reminder_reply' && $parsed['reminder_action'] !== null) {
+            $action = $parsed['reminder_action'];
+            $nameEsc = Support::escape((string) ($user['patient_name'] ?? 'foydalanuvchi'));
+
+            if ($action === 'sos') {
+                $sosMsg = $lang === 'ru'
+                    ? "🆘 <b>Внимание, {$nameEsc}!</b>\n\nЕсли вы плохо себя чувствуете, немедленно позвоните на номер <b>103</b> (скорая помощь) и свяжитесь с близкими!"
+                    : "🆘 <b>Diqqat, {$nameEsc}!</b>\n\nO‘zingizni yomon his qilayotgan bo‘lsangiz, zudlik bilan <b>103</b> tez yordam raqamiga qo‘ng‘iroq qiling va yaqinlaringizga xabar bering!";
+                $this->telegram->sendMessage($chatId, $sosMsg, $this->mainMenuKeyboard());
+                return true;
+            }
+
+            if ($pendingLog !== null) {
+                $medItems = json_decode((string) $pendingLog['medications_snapshot'], true);
+                $medTitles = is_array($medItems)
+                    ? implode(', ', array_map(static fn (array $m): string => (string) ($m['title'] ?? ''), $medItems))
+                    : 'Dori';
+                $res = $this->applyReminderAction($pendingLog, $action, $nameEsc, $medTitles, $lang, Support::nowUtc());
+                if ($res['ok']) {
+                    $prefix = $fromVoice ? sprintf("🎙 <i>«%s»</i>\n\n", Support::escape($text)) : '';
+                    $this->telegram->sendMessage($chatId, $prefix . $res['message'], $this->mainMenuKeyboard());
+                    return true;
+                }
+            }
+        }
+
+        // 2) Recipe / medication schedule extraction
+        if ($parsed['intent'] === 'add_medications' && $parsed['medications'] !== []) {
+            if (empty($user['patient_name']) && !empty($parsed['patient_name'])) {
+                $upd = $this->pdo->prepare('UPDATE users SET patient_name = :name, updated_at = :now WHERE id = :id');
+                $upd->execute([
+                    ':name' => $parsed['patient_name'],
+                    ':now' => Support::nowUtc(),
+                    ':id' => $user['id'],
+                ]);
+                $user['patient_name'] = $parsed['patient_name'];
+            }
+
+            if (empty($user['patient_name'])) {
+                $this->askForPatientName($chatId, true);
+                return true;
+            }
+
+            $meds = $parsed['medications'];
+            $missingTimes = false;
+            foreach ($meds as $m) {
+                if ($m['times'] === []) {
+                    $missingTimes = true;
+                    break;
+                }
+            }
+
+            $draft = [
+                'lang' => $lang,
+                'transcript' => $text,
+                'medications' => $meds,
+            ];
+
+            if ($missingTimes) {
+                $this->setState($chatId, 'voice_recipe_times', $draft);
+                $firstTitle = Support::escape($meds[0]['title']);
+                $prompt = $lang === 'ru'
+                    ? sprintf("🎙 <b>Вы сказали:</b> «%s»\n\n💊 Лекарство: <b>%s</b>\n⏰ Во сколько принимать? Напишите или скажите время (например: <code>09:00, 21:00</code>):", Support::escape($text), $firstTitle)
+                    : sprintf("🎙 <b>Siz aytdingiz:</b> «%s»\n\n💊 Dori: <b>%s</b>\n⏰ Qaysi vaqtlarda ichiladi? Yozing yoki ovoz bilan ayting (masalan: <code>09:00, 21:00</code>):", Support::escape($text), $firstTitle);
+                if ($replaceMessageId > 0) {
+                    $this->telegram->editMessageText($chatId, $replaceMessageId, $prompt);
+                } else {
+                    $this->telegram->sendMessage($chatId, $prompt, $this->cancelKeyboard());
+                }
+                return true;
+            }
+
+            $this->sendVoiceRecipePreview($user, $draft, $replaceMessageId);
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     * @param array<string, mixed> $draft
+     * @param array<int, string> $times
+     */
+    private function attachTimesAndSendVoicePreview(array $user, array $draft, array $times, int $replaceMessageId = 0): void
+    {
+        $meds = is_array($draft['medications'] ?? null) ? $draft['medications'] : [];
+        foreach ($meds as &$m) {
+            if (($m['times'] ?? []) === []) {
+                $m['times'] = $times;
+            }
+        }
+        unset($m);
+
+        $draft['medications'] = $meds;
+        $this->sendVoiceRecipePreview($user, $draft, $replaceMessageId);
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     * @param array<string, mixed> $draft
+     */
+    private function sendVoiceRecipePreview(array $user, array $draft, int $replaceMessageId = 0): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $lang = (string) ($draft['lang'] ?? $user['lang'] ?? 'uz');
+        $meds = is_array($draft['medications'] ?? null) ? $draft['medications'] : [];
+        $transcript = (string) ($draft['transcript'] ?? '');
+
+        if (count($meds) > 1) {
+            usort($meds, static function (array $a, array $b): int {
+                $ad = Support::normalizeWeekdays($a['weekdays'] ?? [1, 2, 3, 4, 5, 6, 7]);
+                $bd = Support::normalizeWeekdays($b['weekdays'] ?? [1, 2, 3, 4, 5, 6, 7]);
+                return ($ad[0] ?? 8) <=> ($bd[0] ?? 8);
+            });
+        }
+
+        // AUTO-SAVE directly so user does zero extra work, then return a clean schedule table!
+        $savedIds = [];
+        foreach ($meds as $med) {
+            if (empty($med['title']) || empty($med['times'])) {
+                continue;
+            }
+            $this->saveMedicationFromPayload($user, [
+                'title' => (string) $med['title'],
+                'dose_text' => (string) ($med['dose_text'] ?? ''),
+                'days' => $med['weekdays'] ?? [1, 2, 3, 4, 5, 6, 7],
+                'times' => $med['times'],
+                'stock_count' => $med['stock_count'] ?? null,
+                'course_days' => $med['course_days'] ?? null,
+            ]);
+            $savedIds[] = (int) $this->pdo->lastInsertId();
+        }
+        $this->clearState($chatId);
+
+        $lines = [
+            $lang === 'ru'
+                ? sprintf('✅ <b>Сохранено в расписание (%d шт.)</b>', count($savedIds))
+                : ($lang === 'en'
+                    ? sprintf('✅ <b>Saved to schedule (%d)</b>', count($savedIds))
+                    : sprintf('✅ <b>Jadvalingizga saqlandi (%d ta dori)</b>', count($savedIds))),
+        ];
+        if ($transcript !== '') {
+            $lines[] = sprintf('<i>🎙 «%s»</i>', Support::escape($transcript));
+        }
+        $lines[] = '';
+        $lines[] = '━━━━━━━━━━━━━━━━━━━━';
+
+        foreach ($meds as $idx => $med) {
+            $daysCsv = implode(',', Support::normalizeWeekdays($med['weekdays'] ?? [1, 2, 3, 4, 5, 6, 7]));
+            $daysLabel = Support::formatWeekdays($daysCsv, $lang);
+            $timesStr = implode(', ', $med['times'] ?? []);
+            $extra = [];
+            if (!empty($med['dose_text'])) {
+                $extra[] = (string) $med['dose_text'];
+            }
+            if (!empty($med['course_days'])) {
+                $extra[] = (int) $med['course_days'] . ($lang === 'ru' ? ' дн.' : ($lang === 'en' ? ' d' : ' kun'));
+            }
+            if (isset($med['stock_count']) && $med['stock_count'] !== null) {
+                $extra[] = (int) $med['stock_count'] . ($lang === 'ru' ? ' шт.' : ($lang === 'en' ? ' pcs' : ' dona'));
+            }
+            $lines[] = sprintf(
+                '<b>%d. 📅 %s</b>  |  <b>⏰ %s</b>',
+                $idx + 1,
+                Support::escape($daysLabel),
+                Support::escape($timesStr)
+            );
+            $lines[] = sprintf(
+                '   💊 <b>%s</b>%s',
+                Support::escape((string) $med['title']),
+                $extra !== [] ? ' — ' . Support::escape(implode(', ', $extra)) : ''
+            );
+        }
+        $lines[] = '━━━━━━━━━━━━━━━━━━━━';
+        $lines[] = $lang === 'ru'
+            ? 'Напомню вовремя, называя вас по имени.'
+            : ($lang === 'en'
+                ? 'I’ll remind you on time by name.'
+                : 'Belgilangan vaqtda ismingizni aytib eslataman.');
+
+        $rows = [];
+        // Show 1-tap "Did you mean?" pharmacy suggestions when a spoken medicine name isn't exact!
+        $firstMedId = $savedIds[0] ?? 0;
+        $firstSuggestions = ($meds[0]['suggestions'] ?? []);
+        if (count($savedIds) === 1 && $firstMedId > 0 && is_array($firstSuggestions) && $firstSuggestions !== []) {
+            $lines[] = '';
+            $lines[] = $lang === 'ru'
+                ? '💡 <i>Возможно, вы имели в виду:</i>'
+                : ($lang === 'en' ? '💡 <i>Did you mean:</i>' : '💡 <i>Balki shuni nazarda tutdingizmi?</i>');
+            $sugRow = [];
+            foreach (array_slice($firstSuggestions, 0, 3) as $sug) {
+                $cb = "med_sug:{$firstMedId}:{$sug}";
+                if (strlen($cb) <= 64) {
+                    $sugRow[] = ['text' => (string) $sug, 'callback_data' => $cb];
+                }
+            }
+            if ($sugRow !== []) {
+                $rows[] = $sugRow;
+            }
+        }
+
+        $actionRow = [];
+        foreach (array_slice($savedIds, 0, 3) as $i => $mid) {
+            $actionRow[] = [
+                'text' => count($savedIds) === 1 ? '✏️ Tahrirlash' : sprintf('✏️ #%d', $i + 1),
+                'callback_data' => "med_edit:{$mid}:menu",
+            ];
+        }
+        if ($actionRow !== []) {
+            $rows[] = $actionRow;
+        }
+        $markup = $rows !== [] ? ['inline_keyboard' => $rows] : null;
+        $body = implode("\n", $lines);
+
+        if ($replaceMessageId > 0) {
+            $this->telegram->editMessageText($chatId, $replaceMessageId, $body, $markup);
+        } else {
+            $this->telegram->sendMessage($chatId, $body, $markup ?? $this->mainMenuKeyboard($lang));
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function handleVoiceRecipeCallback(string $callbackId, array $user, int $messageId, string $action): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $state = $this->getState($chatId);
+
+        if ($state === null || $state['step'] !== 'voice_recipe_confirm') {
+            $this->telegram->answerCallbackQuery($callbackId, 'Bu retsept eskirgan.');
+            return;
+        }
+
+        $draft = $state['payload'];
+        $lang = (string) ($draft['lang'] ?? $user['lang'] ?? 'uz');
+
+        if (str_starts_with($action, 'edit_title:')) {
+            $idx = (int) substr($action, 11);
+            $meds = is_array($draft['medications'] ?? null) ? $draft['medications'] : [];
+            $oldTitle = (string) ($meds[$idx]['title'] ?? '');
+            $draft['edit_idx'] = $idx;
+            $this->setState($chatId, 'voice_recipe_edit_title', $draft);
+            $this->telegram->answerCallbackQuery($callbackId);
+            $this->telegram->sendMessage(
+                $chatId,
+                $lang === 'ru'
+                    ? sprintf("✏️ Напишите правильное название лекарства (вместо <b>%s</b>):", Support::escape($oldTitle))
+                    : sprintf("✏️ To‘g‘ri dori nomini yozing (<b>%s</b> o‘rniga):", Support::escape($oldTitle)),
+                $this->cancelKeyboard()
+            );
+            return;
+        }
+
+        if ($action === 'cancel') {
+            $this->clearState($chatId);
+            $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Отменено' : 'Bekor qilindi');
+            $this->telegram->editMessageText(
+                $chatId,
+                $messageId,
+                $lang === 'ru' ? '❌ Рецепт отменён.' : '❌ Retsept bekor qilindi.'
+            );
+            return;
+        }
+
+        if ($action === 'confirm') {
+            $meds = is_array($draft['medications'] ?? null) ? $draft['medications'] : [];
+            $savedCount = 0;
+            foreach ($meds as $med) {
+                if (empty($med['title']) || empty($med['times'])) {
+                    continue;
+                }
+                $this->saveMedicationFromPayload($user, [
+                    'title' => (string) $med['title'],
+                    'dose_text' => (string) ($med['dose_text'] ?? ''),
+                    'days' => $med['weekdays'] ?? [1, 2, 3, 4, 5, 6, 7],
+                    'times' => $med['times'],
+                    'stock_count' => $med['stock_count'] ?? null,
+                ]);
+                $savedCount++;
+            }
+
+            $this->clearState($chatId);
+            $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Сохранено!' : 'Saqlandi!');
+            $doneMsg = $lang === 'ru'
+                ? sprintf("✅ <b>Сохранено лекарств: %d.</b>\n\nНапомню вовремя, называя вас по имени!", $savedCount)
+                : sprintf("✅ <b>%d ta dori jadvali saqlandi!</b>\n\nBelgilangan vaqtlarda ismingizni aytib eslataman.", $savedCount);
+            $this->telegram->editMessageText($chatId, $messageId, $doneMsg);
+            $this->telegram->sendMessage(
+                $chatId,
+                $lang === 'ru' ? 'Главное меню:' : 'Asosiy menyu:',
+                $this->mainMenuKeyboard()
+            );
+        }
+    }
+
+    private function handleSuggestionRenameCallback(string $callbackId, array $user, int $messageId, int $medId, string $newTitle): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        if ($medId <= 0 || $newTitle === '') {
+            $this->telegram->answerCallbackQuery($callbackId);
+            return;
+        }
+        $chk = $this->pdo->prepare('SELECT * FROM medications WHERE id = :id AND user_id = :uid');
+        $chk->execute([':id' => $medId, ':uid' => (int) $user['id']]);
+        $med = $chk->fetch();
+        if (!$med) {
+            $this->telegram->answerCallbackQuery($callbackId, 'Dori topilmadi.');
+            return;
+        }
+        $this->pdo->prepare('UPDATE medications SET title = :t, updated_at = :now WHERE id = :id AND user_id = :uid')
+            ->execute([':t' => $newTitle, ':now' => Support::nowUtc(), ':id' => $medId, ':uid' => (int) $user['id']]);
+        $med['title'] = $newTitle;
+
+        $tStmt = $this->pdo->prepare('SELECT time_local FROM medication_times WHERE medication_id = :mid ORDER BY time_local ASC');
+        $tStmt->execute([':mid' => $medId]);
+        $built = $this->buildMedicationCard($med, array_column($tStmt->fetchAll(), 'time_local'), $this->userLang($user));
+        $this->telegram->answerCallbackQuery($callbackId, "✅ {$newTitle}");
+        $this->telegram->editMessageText($chatId, $messageId, "✅ <b>Nomi yangilandi!</b>\n\n" . $built['text'], $built['markup']);
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function handleCourseCallback(string $callbackId, array $user, int $messageId, int $courseDays): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $state = $this->getState($chatId);
+        if ($state === null || $state['step'] !== 'med_course') {
+            $this->telegram->answerCallbackQuery($callbackId, 'Bu amal eskirgan.');
+            return;
+        }
+        $payload = $state['payload'];
+        $payload['course_days'] = $courseDays > 0 ? $courseDays : null;
+        $this->saveMedicationFromPayload($user, $payload);
+        $this->clearState($chatId);
+        $this->telegram->answerCallbackQuery($callbackId, 'Saqlandi ✅');
+
+        $daysCsv = implode(',', Support::normalizeWeekdays($payload['days'] ?? []));
+        $times = is_array($payload['times'] ?? null) ? $payload['times'] : [];
+        $summary = "✅ <b>Dori muvaffaqiyatli saqlandi!</b>\n\n"
+            . sprintf("👤 <b>Bemor:</b> %s\n", Support::escape((string) $user['patient_name']))
+            . sprintf("💊 <b>Dori:</b> %s\n", Support::escape((string) $payload['title']))
+            . (!empty($payload['dose_text']) ? sprintf("📝 <b>Doza:</b> %s\n", Support::escape((string) $payload['dose_text'])) : '')
+            . sprintf("📅 <b>Kunlar:</b> %s\n", Support::escape(Support::formatWeekdays($daysCsv)))
+            . sprintf("⏰ <b>Vaqtlar:</b> %s", Support::escape(implode(', ', $times)))
+            . (isset($payload['stock_count']) && $payload['stock_count'] !== null ? sprintf("\n📦 <b>Qoldiq:</b> %d dona", (int) $payload['stock_count']) : '')
+            . ($courseDays > 0 ? sprintf("\n📆 <b>Kurs muddati:</b> %d kun", $courseDays) : '');
+
+        $this->telegram->editMessageText($chatId, $messageId, $summary);
+        $this->telegram->sendMessage($chatId, 'Asosiy menyu:', $this->mainMenuKeyboard($this->userLang($user)));
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function handleEditMedicationCallback(string $callbackId, array $user, int $messageId, int $medId, string $mode): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $chk = $this->pdo->prepare('SELECT * FROM medications WHERE id = :id AND user_id = :uid');
+        $chk->execute([':id' => $medId, ':uid' => (int) $user['id']]);
+        $med = $chk->fetch();
+        if (!$med) {
+            $this->telegram->answerCallbackQuery($callbackId, 'Dori topilmadi.');
+            return;
+        }
+        $this->telegram->answerCallbackQuery($callbackId);
+
+        if ($mode === 'time') {
+            $this->setState($chatId, 'med_edit_time', ['med_id' => $medId]);
+            $this->telegram->sendMessage($chatId, sprintf("⏰ <b>%s</b> uchun yangi vaqtlarni yozing (masalan: <code>09:00, 21:00</code>):", Support::escape((string) $med['title'])), $this->cancelKeyboard($this->userLang($user)));
+            return;
+        }
+        if ($mode === 'dose') {
+            $this->setState($chatId, 'med_edit_dose', ['med_id' => $medId]);
+            $this->telegram->sendMessage($chatId, sprintf("📝 <b>%s</b> uchun yangi dozani yozing (masalan: <code>1 ta tabletka, ovqatdan keyin</code>):", Support::escape((string) $med['title'])), $this->cancelKeyboard($this->userLang($user)));
+            return;
+        }
+        if ($mode === 'course7' || $mode === 'course14' || $mode === 'course30' || $mode === 'course0') {
+            $d = (int) substr($mode, 6);
+            $endDate = $d > 0 ? Support::userLocalNow((string) ($user['timezone'] ?? $this->defaultTimezone))->modify('+' . ($d - 1) . ' days')->format('Y-m-d') : null;
+            $this->pdo->prepare('UPDATE medications SET course_days = :cd, end_date = :ed, updated_at = :now WHERE id = :id AND user_id = :uid')
+                ->execute([':cd' => $d > 0 ? $d : null, ':ed' => $endDate, ':now' => Support::nowUtc(), ':id' => $medId, ':uid' => (int) $user['id']]);
+            $med['course_days'] = $d > 0 ? $d : null;
+            $med['end_date'] = $endDate;
+            $tStmt = $this->pdo->prepare('SELECT time_local FROM medication_times WHERE medication_id = :mid ORDER BY time_local ASC');
+            $tStmt->execute([':mid' => $medId]);
+            $built = $this->buildMedicationCard($med, array_column($tStmt->fetchAll(), 'time_local'), $this->userLang($user));
+            $this->telegram->editMessageText($chatId, $messageId, $built['text'], $built['markup']);
+            return;
+        }
+
+        $this->telegram->sendMessage(
+            $chatId,
+            sprintf("✏️ <b>%s</b> — nimani tahrirlaymiz?", Support::escape((string) $med['title'])),
+            [
+                'inline_keyboard' => [
+                    [
+                        ['text' => '⏰ Vaqtlar', 'callback_data' => "med_edit:{$medId}:time"],
+                        ['text' => '📝 Doza', 'callback_data' => "med_edit:{$medId}:dose"],
+                    ],
+                    [
+                        ['text' => '7 kun', 'callback_data' => "med_edit:{$medId}:course7"],
+                        ['text' => '14 kun', 'callback_data' => "med_edit:{$medId}:course14"],
+                        ['text' => '30 kun', 'callback_data' => "med_edit:{$medId}:course30"],
+                        ['text' => '♾ Cheksiz', 'callback_data' => "med_edit:{$medId}:course0"],
+                    ],
+                ],
+            ]
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function sendDoctorExport(array $user): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $stmt = $this->pdo->prepare('SELECT * FROM medications WHERE user_id = :uid AND is_active = 1 ORDER BY id ASC');
+        $stmt->execute([':uid' => (int) $user['id']]);
+        $meds = $stmt->fetchAll();
+        $tStmt = $this->pdo->prepare('SELECT time_local FROM medication_times WHERE medication_id = :mid ORDER BY time_local ASC');
+        $lines = [
+            '📄 <b>Shifokor uchun dori jadvali</b>',
+            sprintf('👤 Bemor: <b>%s</b>', Support::escape((string) ($user['patient_name'] ?? '—'))),
+            sprintf('📅 Sana: %s', Support::userLocalNow((string) ($user['timezone'] ?? $this->defaultTimezone))->format('Y-m-d')),
+            '',
+        ];
+        if ($meds === []) {
+            $lines[] = 'Faol dorilar yo‘q.';
+        } else {
+            foreach ($meds as $i => $m) {
+                $tStmt->execute([':mid' => $m['id']]);
+                $times = implode(', ', array_column($tStmt->fetchAll(), 'time_local'));
+                $lines[] = sprintf(
+                    '%d. <b>%s</b>%s | %s | %s%s',
+                    $i + 1,
+                    Support::escape((string) $m['title']),
+                    !empty($m['dose_text']) ? ' (' . Support::escape((string) $m['dose_text']) . ')' : '',
+                    Support::escape(Support::formatWeekdays((string) $m['weekdays_csv'])),
+                    Support::escape($times),
+                    !empty($m['end_date']) ? ' | ' . Support::escape((string) $m['end_date']) . ' gacha' : ''
+                );
+            }
+        }
+        $this->telegram->sendMessage($chatId, implode("\n", $lines));
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     */
+    private function sendVoicePreviewSample(array $user): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $lang = $this->userLang($user);
+        $name = (string) ($user['patient_name'] ?? 'foydalanuvchi');
+        $preferred = (string) ($user['voice_gender'] ?? 'auto');
+        $gender = in_array($preferred, ['male', 'female'], true) ? $preferred : $this->voiceService->detectGenderFromName($name);
+        $script = $this->voiceService->buildCallScript($name, [['title' => 'Kardiomagnil']], $lang);
+        $audio = $this->voiceService->synthesizeNeuralAudio($script, $lang, $gender);
+        if ($audio !== null && is_file($audio['path'])) {
+            $this->telegram->sendAudio($chatId, $audio['path'], "🎙 <i>" . Support::escape($script) . "</i>", 'AI Ovoz namunasi', 'Dori Vaqti AI');
+            return;
+        }
+        $this->telegram->sendMessage($chatId, 'Ovoz namunasini tayyorlab bo‘lmadi. Keyinroq urinib ko‘ring.');
+    }
+
+    /**
+     * Handles prescription / medicine-box photos (uses Gemini Vision when GEMINI_API_KEY is set).
+     *
+     * @param array<string, mixed> $user
+     * @param array<int, array<string, mixed>> $photos
+     */
+    private function handlePhotoMessage(array $user, array $photos): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $geminiKey = trim(Env::get('GEMINI_API_KEY', ''));
+        if ($geminiKey === '') {
+            $this->telegram->sendMessage(
+                $chatId,
+                "📸 <b>Retsept rasmini o‘qish (OCR) uchun Gemini API kaliti kerak.</b>\n\n"
+                . ".env fayliga <code>GEMINI_API_KEY=...</code> qo‘shsangiz, rasm yuborishingiz bilan dorilarni avtomatik ajratib jadvalga qo‘shaman.\n\n"
+                . "Hozircha 🎙 <b>ovozli xabar</b> yoki 💊 <b>«Dori qo‘shish»</b> dan foydalaning.",
+                $this->mainMenuKeyboard($this->userLang($user))
+            );
+            return;
+        }
+
+        $largest = end($photos);
+        $fileId = is_array($largest) ? (string) ($largest['file_id'] ?? '') : '';
+        if ($fileId === '') {
+            return;
+        }
+
+        $status = $this->telegram->sendMessage($chatId, '📸 Retsept rasmi tahlil qilinmoqda…');
+        $statusId = (int) ($status['result']['message_id'] ?? 0);
+        $tmpFile = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'tmp'
+            . DIRECTORY_SEPARATOR . sprintf('photo_%d_%s.jpg', $chatId, uniqid('', true));
+        try {
+            $this->telegram->downloadFileTo($fileId, $tmpFile);
+            $bytes = file_get_contents($tmpFile);
+            if ($bytes === false) {
+                throw new \RuntimeException('Failed to read photo');
+            }
+            $model = Env::get('GEMINI_MODEL', 'gemini-2.5-flash');
+            $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode($model) . ':generateContent?key=' . rawurlencode($geminiKey);
+            $body = json_encode([
+                'contents' => [[
+                    'parts' => [
+                        ['text' => 'Read this medicine box or prescription image and list medicine name, dose, and schedule clearly in one Uzbek sentence so it can be parsed into reminders. Return plain text only.'],
+                        ['inline_data' => ['mime_type' => 'image/jpeg', 'data' => base64_encode($bytes)]],
+                    ],
+                ]],
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $ch = curl_init($url);
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_HTTPHEADER => ['Content-Type: application/json; charset=utf-8'],
+                CURLOPT_POSTFIELDS => (string) $body,
+                CURLOPT_TIMEOUT => 30,
+            ]);
+            $raw = curl_exec($ch);
+            curl_close($ch);
+            $decoded = json_decode((string) $raw, true);
+            $extracted = trim((string) ($decoded['candidates'][0]['content']['parts'][0]['text'] ?? ''));
+            if ($extracted === '') {
+                throw new \RuntimeException('No text extracted');
+            }
+            if (!$this->tryHandleNaturalInput($user, $extracted, false, $statusId)) {
+                $this->telegram->editMessageText($chatId, $statusId, "📸 <b>Rasmdan o‘qildi:</b>\n" . Support::escape($extracted));
+            }
+        } catch (Throwable $e) {
+            error_log('[DoriBot] Photo OCR error: ' . $e->getMessage());
+            $msg = 'Rasmni o‘qib bo‘lmadi. Aniqroq rasm yuboring yoki ovoz bilan ayting.';
+            if ($statusId > 0) {
+                $this->telegram->editMessageText($chatId, $statusId, $msg);
+            } else {
+                $this->telegram->sendMessage($chatId, $msg);
+            }
+        } finally {
+            if (is_file($tmpFile)) {
+                @unlink($tmpFile);
+            }
+        }
+    }
+
+    private function isDeleteAllCommand(string $text): bool
+    {
+        $lower = mb_strtolower(trim($text), 'UTF-8');
+        $lower = str_replace(['‘', '’', 'ʻ', 'ʼ', '`'], "'", $lower);
+        if (in_array($lower, ['/reset', '/delete_all', '/clear_all'], true)) {
+            return true;
+        }
+        $patterns = [
+            'hamma narsani o\'chir', 'hamma narsani ochir', 'hammasini o\'chir', 'hammasini ochir',
+            'barcha ma\'lumotlarni o\'chir', 'barcha malumotlarni ochir', 'tozalab tasha',
+            'akkauntimni o\'chir', 'akkauntimni ochir', 'noldan boshla',
+            'удали всё', 'удали все', 'удалить всё', 'удалить все', 'очисти всё', 'очисти все', 'сбросить всё', 'удали аккаунт',
+            'delete everything', 'delete all', 'wipe my data', 'reset everything', 'clear all',
+        ];
+        foreach ($patterns as $p) {
+            if (str_contains($lower, $p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function askConfirmDeleteAll(int $chatId, string $lang): void
+    {
+        $text = match ($lang) {
+            'ru' => "⚠️ <b>Удалить все ваши данные?</b>\n\nВаше имя, телефон, все лекарства и история будут удалены (других пользователей это не затронет).",
+            'en' => "⚠️ <b>Delete all your data?</b>\n\nYour name, phone, medicines and history will be removed (other users are not affected).",
+            default => "⚠️ <b>Hamma ma’lumotlaringiz o‘chirilsinmi?</b>\n\nIsmingiz, telefon raqamingiz, barcha dorilaringiz va tarixingiz o‘chiriladi (boshqa foydalanuvchilarga ta’sir qilmaydi).",
+        };
+        $this->telegram->sendMessage($chatId, $text, [
+            'inline_keyboard' => [
+                [
+                    [
+                        'text' => $lang === 'ru' ? '✅ Да, удалить всё' : ($lang === 'en' ? '✅ Yes, delete all' : '✅ Ha, hammasini o‘chirish'),
+                        'callback_data' => 'reset_all:confirm',
+                    ],
+                ],
+                [
+                    [
+                        'text' => $lang === 'ru' ? '❌ Отмена' : ($lang === 'en' ? '❌ Cancel' : '❌ Bekor qilish'),
+                        'callback_data' => 'reset_all:cancel',
+                    ],
+                ],
+            ],
+        ]);
+    }
+
+    /**
+     * Strictly deletes ONLY this user's data and returns them cleanly to the Start button.
+     *
+     * @param array<string, mixed> $user
+     */
+    private function executeDeleteAllUserData(string $callbackId, array $user, int $messageId): void
+    {
+        $uid = (int) $user['id'];
+        $chatId = (int) $user['telegram_chat_id'];
+        $lang = $this->userLang($user);
+
+        $this->pdo->beginTransaction();
+        try {
+            $this->pdo->prepare('DELETE FROM bot_states WHERE telegram_chat_id = :cid')->execute([':cid' => $chatId]);
+            $this->pdo->prepare('DELETE FROM users WHERE id = :id AND telegram_chat_id = :cid')
+                ->execute([':id' => $uid, ':cid' => $chatId]);
+            $this->pdo->commit();
+        } catch (Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            $this->telegram->answerCallbackQuery($callbackId, 'Xatolik yuz berdi', true);
+            throw $e;
+        }
+
+        $this->telegram->answerCallbackQuery($callbackId, 'O‘chirildi 🗑');
+
+        // Delete up to last 200 sequential private-chat messages (Telegram allows bots to remove messages <= 48h old)
+        if ($messageId > 0) {
+            $fromId = max(1, $messageId - 199);
+            $this->telegram->deleteMessages($chatId, range($fromId, $messageId));
+        }
+
+        $doneText = match ($lang) {
+            'ru' => "🗑 <b>Все данные и переписка (за 48 ч.) удалены!</b>\n\nЧтобы начать заново, нажмите <b>«/start»</b> ниже.",
+            'en' => "🗑 <b>All your data and recent chat messages have been deleted!</b>\n\nTap <b>“/start”</b> below to start fresh.",
+            default => "🗑 <b>Barcha ma’lumotlaringiz va yozishmalar (48 soat ichidagi) o‘chirildi!</b>\n\nQaytadan boshlash uchun pastdagi <b>«/start»</b> tugmasini bosing.",
+        };
+        $startBtn = $lang === 'ru' ? '🚀 Начать (/start)' : ($lang === 'en' ? '🚀 Start (/start)' : '🚀 Boshlash (/start)');
+        $this->telegram->sendMessage($chatId, $doneText, [
+            'keyboard' => [
+                [['text' => $startBtn]],
+            ],
+            'resize_keyboard' => true,
+            'one_time_keyboard' => true,
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function findLatestPendingReminder(int $userId): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT * FROM reminder_logs
+             WHERE user_id = :uid AND status IN ('sent', 'snoozed')
+             ORDER BY id DESC LIMIT 1"
+        );
+        $stmt->execute([':uid' => $userId]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    private function updateUserLanguage(int $userId, string $lang): void
+    {
+        $safe = in_array($lang, ['uz', 'ru', 'en'], true) ? $lang : 'uz';
+        $stmt = $this->pdo->prepare('UPDATE users SET lang = :lang, updated_at = :now WHERE id = :id');
+        $stmt->execute([
+            ':lang' => $safe,
+            ':now' => Support::nowUtc(),
+            ':id' => $userId,
+        ]);
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     * @param array<string, mixed> $payload
+     */
+    private function saveMedicationFromPayload(array $user, array $payload): void
+    {
+        $now = Support::nowUtc();
+        $days = Support::normalizeWeekdays($payload['days'] ?? []);
+        $times = is_array($payload['times'] ?? null) ? $payload['times'] : [];
+
+        $this->pdo->beginTransaction();
+        try {
+            $stockCount = isset($payload['stock_count']) && $payload['stock_count'] !== null && $payload['stock_count'] !== ''
+                ? max(0, (int) $payload['stock_count'])
+                : null;
+            $courseDays = isset($payload['course_days']) && (int) $payload['course_days'] > 0
+                ? min(365, (int) $payload['course_days'])
+                : null;
+            $endDate = $courseDays !== null
+                ? Support::userLocalNow((string) ($user['timezone'] ?? $this->defaultTimezone))->modify('+' . ($courseDays - 1) . ' days')->format('Y-m-d')
+                : null;
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO medications (user_id, title, dose_text, weekdays_csv, stock_count, course_days, end_date, is_active, created_at, updated_at)
+                 VALUES (:uid, :title, :dose, :days, :stock, :cdays, :edate, 1, :created, :updated)'
+            );
+            $stmt->execute([
+                ':uid' => $user['id'],
+                ':title' => (string) $payload['title'],
+                ':dose' => ($payload['dose_text'] ?? '') !== '' ? (string) $payload['dose_text'] : null,
+                ':days' => implode(',', $days),
+                ':stock' => $stockCount,
+                ':cdays' => $courseDays,
+                ':edate' => $endDate,
+                ':created' => $now,
+                ':updated' => $now,
+            ]);
+            $medId = (int) $this->pdo->lastInsertId();
+
+            $timeStmt = $this->pdo->prepare(
+                'INSERT INTO medication_times (medication_id, time_local) VALUES (:mid, :t)'
+            );
+            foreach ($times as $time) {
+                $timeStmt->execute([':mid' => $medId, ':t' => (string) $time]);
+            }
+
+            $this->pdo->commit();
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function buildWeekdaysPrompt(array $payload): string
+    {
+        $days = Support::normalizeWeekdays($payload['days'] ?? []);
+        $selectedText = $days === [] ? 'Hali tanlanmagan' : Support::formatWeekdays(implode(',', $days));
+
+        return "📅 <b>Qaysi kunlari ichiladi? (2/4)</b>\n\n"
+            . sprintf("💊 Dori: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
+            . sprintf("✅ Tanlangan: <b>%s</b>\n\n", Support::escape($selectedText))
+            . 'Hafta kunlarini belgilang va <b>«✅ Keyingi qadam»</b> ni bosing:';
+    }
+
+    /**
+     * @param array<int, int> $selectedDays
+     * @return array<string, mixed>
+     */
+    private function buildWeekdaysKeyboard(array $selectedDays): array
+    {
+        $labels = Support::weekdayLabels();
+        $btn = static function (int $d) use ($labels, $selectedDays): array {
+            $prefix = in_array($d, $selectedDays, true) ? '✅ ' : '';
+            return ['text' => $prefix . $labels[$d], 'callback_data' => 'wday:' . $d];
+        };
+
+        return [
+            'inline_keyboard' => [
+                [$btn(1), $btn(2), $btn(3)],
+                [$btn(4), $btn(5), $btn(6)],
+                [$btn(7)],
+                [
+                    ['text' => '📅 Har kuni', 'callback_data' => 'wday:all'],
+                    ['text' => '📆 Dush–Jum', 'callback_data' => 'wday:workdays'],
+                ],
+                [
+                    ['text' => '✅ Keyingi qadam (vaqtlar)', 'callback_data' => 'wday:next'],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function buildTimesPrompt(array $payload): string
+    {
+        $times = is_array($payload['times'] ?? null) ? $payload['times'] : [];
+        $timesText = $times === [] ? 'Hali tanlanmagan' : implode(', ', $times);
+        $daysCsv = implode(',', Support::normalizeWeekdays($payload['days'] ?? []));
+
+        return "⏰ <b>Qaysi soatlarda ichiladi? (3/4)</b>\n\n"
+            . sprintf("💊 Dori: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
+            . sprintf("📅 Kunlar: <b>%s</b>\n", Support::escape(Support::formatWeekdays($daysCsv)))
+            . sprintf("⏰ Tanlangan vaqtlar: <b>%s</b>\n\n", Support::escape($timesText))
+            . "Pastdagi vaqtlardan tanlang yoki o‘zingiz yozib yuboring (masalan: <code>08:30</code> yoki <code>09:00, 21:00</code>).\n"
+            . 'So‘ngra <b>«➡️ Keyingi»</b> tugmasini bosing:';
+    }
+
+    /**
+     * @param array<int, string> $selectedTimes
+     * @return array<string, mixed>
+     */
+    private function buildTimesKeyboard(array $selectedTimes): array
+    {
+        $rows = [];
+        $chunk = [];
+        foreach (self::PRESET_TIMES as $time) {
+            $prefix = in_array($time, $selectedTimes, true) ? '✅ ' : '';
+            $chunk[] = ['text' => $prefix . $time, 'callback_data' => 'wtime:' . $time];
+            if (count($chunk) === 3) {
+                $rows[] = $chunk;
+                $chunk = [];
+            }
+        }
+        if ($chunk !== []) {
+            $rows[] = $chunk;
+        }
+
+        $rows[] = [
+            ['text' => '🧹 Tozalash', 'callback_data' => 'wtime:clear'],
+            ['text' => '➡️ Keyingi', 'callback_data' => 'wtime:save'],
+        ];
+
+        return ['inline_keyboard' => $rows];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function mainMenuKeyboard(string $lang = 'uz'): array
+    {
+        if ($lang === 'ru') {
+            return [
+                'keyboard' => [
+                    [['text' => '💊 Добавить лекарство'], ['text' => '📋 Моё расписание']],
+                    [['text' => '🎙 Голосом'], ['text' => '⚙️ Настройки']],
+                ],
+                'resize_keyboard' => true,
+            ];
+        }
+        if ($lang === 'en') {
+            return [
+                'keyboard' => [
+                    [['text' => '💊 Add medicine'], ['text' => '📋 My schedule']],
+                    [['text' => '🎙 By voice'], ['text' => '⚙️ Settings']],
+                ],
+                'resize_keyboard' => true,
+            ];
+        }
+        return [
+            'keyboard' => [
+                [['text' => '💊 Dori qo‘shish'], ['text' => '📋 Jadvalim']],
+                [['text' => '🎙 Ovoz bilan'], ['text' => '⚙️ Sozlamalar']],
+            ],
+            'resize_keyboard' => true,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function cancelKeyboard(string $lang = 'uz'): array
+    {
+        $label = $lang === 'ru' ? '❌ Отмена' : ($lang === 'en' ? '❌ Cancel' : '❌ Bekor qilish');
+        return [
+            'keyboard' => [
+                [['text' => $label]],
+            ],
+            'resize_keyboard' => true,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function ensureUser(int $chatId, ?string $username): array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM users WHERE telegram_chat_id = :cid');
+        $stmt->execute([':cid' => $chatId]);
+        $user = $stmt->fetch();
+
+        $now = Support::nowUtc();
+        if (!$user) {
+            $ins = $this->pdo->prepare(
+                'INSERT INTO users (telegram_chat_id, telegram_username, patient_name, timezone, is_active, created_at, updated_at)
+                 VALUES (:cid, :uname, NULL, :tz, 1, :created, :updated)'
+            );
+            $ins->execute([
+                ':cid' => $chatId,
+                ':uname' => $username,
+                ':tz' => $this->defaultTimezone,
+                ':created' => $now,
+                ':updated' => $now,
+            ]);
+            $stmt->execute([':cid' => $chatId]);
+            return (array) $stmt->fetch();
+        }
+
+        if ($username !== null && $username !== $user['telegram_username']) {
+            $upd = $this->pdo->prepare('UPDATE users SET telegram_username = :uname, last_seen_at = :now, updated_at = :now WHERE id = :id');
+            $upd->execute([':uname' => $username, ':now' => $now, ':id' => $user['id']]);
+            $user['telegram_username'] = $username;
+            $user['last_seen_at'] = $now;
+        } else {
+            // Update last_seen_at at most once every 5 minutes so admin panel shows real activity without extra DB writes
+            $lastSeenTs = !empty($user['last_seen_at']) ? (strtotime((string) $user['last_seen_at'] . ' UTC') ?: 0) : 0;
+            if ((time() - $lastSeenTs) >= 300) {
+                $upd = $this->pdo->prepare('UPDATE users SET last_seen_at = :now WHERE id = :id');
+                $upd->execute([':now' => $now, ':id' => $user['id']]);
+                $user['last_seen_at'] = $now;
+            }
+        }
+
+        return $user;
+    }
+
+    /**
+     * @return array{step: string, payload: array<string, mixed>}|null
+     */
+    private function getState(int $chatId): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT step, payload_json FROM bot_states WHERE telegram_chat_id = :cid');
+        $stmt->execute([':cid' => $chatId]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            return null;
+        }
+        $payload = json_decode((string) $row['payload_json'], true);
+        return [
+            'step' => (string) $row['step'],
+            'payload' => is_array($payload) ? $payload : [],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function setState(int $chatId, string $step, array $payload): void
+    {
+        $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+        $now = Support::nowUtc();
+
+        $existsStmt = $this->pdo->prepare('SELECT 1 FROM bot_states WHERE telegram_chat_id = :cid');
+        $existsStmt->execute([':cid' => $chatId]);
+        if ($existsStmt->fetchColumn()) {
+            $upd = $this->pdo->prepare(
+                'UPDATE bot_states SET step = :step, payload_json = :json, updated_at = :now WHERE telegram_chat_id = :cid'
+            );
+            $upd->execute([':step' => $step, ':json' => $json, ':now' => $now, ':cid' => $chatId]);
+            return;
+        }
+
+        $ins = $this->pdo->prepare(
+            'INSERT INTO bot_states (telegram_chat_id, step, payload_json, updated_at) VALUES (:cid, :step, :json, :now)'
+        );
+        $ins->execute([':cid' => $chatId, ':step' => $step, ':json' => $json, ':now' => $now]);
+    }
+
+    private function clearState(int $chatId): void
+    {
+        $stmt = $this->pdo->prepare('DELETE FROM bot_states WHERE telegram_chat_id = :cid');
+        $stmt->execute([':cid' => $chatId]);
+    }
+}
