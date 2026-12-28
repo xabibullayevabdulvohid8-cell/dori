@@ -1920,12 +1920,22 @@ final class BotHandler
                 }
             }
 
+            $preselectedTimes = [];
+            if ($missingTimes) {
+                // If user said "3 mahal" / "3 раза" / "2 mahal" with no explicit hours, pre-select matching slots!
+                if (preg_match('/(?:3|uch)\s*(?:mahal|marta|раз[а]?|times)/ui', $text) === 1) {
+                    $preselectedTimes = ['08:00', '14:00', '20:00'];
+                } elseif (preg_match('/(?:2|ikki)\s*(?:mahal|marta|раз[а]?|times)/ui', $text) === 1) {
+                    $preselectedTimes = ['09:00', '21:00'];
+                }
+            }
+
             $draft = [
                 'lang' => $lang,
                 'transcript' => $text,
                 'from_voice' => $fromVoice,
                 'medications' => $meds,
-                'selected_times' => [],
+                'selected_times' => $preselectedTimes,
             ];
 
             if ($missingTimes) {
@@ -2073,9 +2083,15 @@ final class BotHandler
         $actionRow = [];
         foreach (array_slice($savedIds, 0, 3) as $i => $mid) {
             $actionRow[] = [
-                'text' => count($savedIds) === 1 ? '✏️ Tahrirlash' : sprintf('✏️ #%d', $i + 1),
+                'text' => count($savedIds) === 1 ? ($lang === 'ru' ? '✏️ Изменить' : ($lang === 'en' ? '✏️ Edit' : '✏️ Tahrirlash')) : sprintf('✏️ #%d', $i + 1),
                 'callback_data' => "med_edit:{$mid}:menu",
             ];
+            if (count($savedIds) === 1) {
+                $actionRow[] = [
+                    'text' => $lang === 'ru' ? '🗑 Удалить' : ($lang === 'en' ? '🗑 Delete' : '🗑 O‘chirish'),
+                    'callback_data' => "med_delete:{$mid}",
+                ];
+            }
         }
         if ($actionRow !== []) {
             $rows[] = $actionRow;

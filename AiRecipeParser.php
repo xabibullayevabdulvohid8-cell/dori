@@ -510,21 +510,30 @@ PROMPT;
      */
     private function extractDaysLocally(string $lower): array
     {
-        if (str_contains($lower, 'har kuni') || str_contains($lower, 'каждый день') || str_contains($lower, 'ежедневно') || str_contains($lower, 'every day') || str_contains($lower, 'daily')) {
+        if (preg_match('/(?:^|[^\p{L}])(?:har\s+kuni|kundalik|muntazam|doimiy|каждый\s+день|ежедневно|every\s*day|daily)(?=[^\p{L}]|$)/u', $lower) === 1) {
             return [1, 2, 3, 4, 5, 6, 7];
         }
-        if (str_contains($lower, 'ish kun') || str_contains($lower, 'будни') || str_contains($lower, 'weekdays')) {
+        if (preg_match('/(?:^|[^\p{L}])(?:dam\s+olish|shan\s*[-–]\s*yak|выходн\w*|сб\s*[-–]\s*вс|weekends?|sat\s*[-–]\s*sun)(?=[^\p{L}]|$)/u', $lower) === 1) {
+            return [6, 7];
+        }
+        if (preg_match('/(?:^|[^\p{L}])(?:ish\s+kun\w*|dush\s*[-–]\s*jum|будни|пн\s*[-–]\s*пт|weekdays?|mon\s*[-–]\s*fri)(?=[^\p{L}]|$)/u', $lower) === 1) {
             return [1, 2, 3, 4, 5];
+        }
+        if (preg_match('/(?:^|[^\p{L}])(?:toq(?:\s+kun\w*)?|неч[её]т\w*|odd(?:\s+days?)?)(?=[^\p{L}]|$)/u', $lower) === 1) {
+            return [1, 3, 5];
+        }
+        if (preg_match('/(?:^|[^\p{L}])(?:juft(?:\s+kun\w*)?|ч[её]т\w*|even(?:\s+days?)?)(?=[^\p{L}]|$)/u', $lower) === 1) {
+            return [2, 4, 6];
         }
 
         $dayPatterns = [
-            1 => '/(?:^|\P{L})(?:dush(?:anb|amb|anch)[a-z]*|dushamba|понедельник|пн|monday|mon)(?:\P{L}|$)/ui',
-            2 => '/(?:^|\P{L})(?:se(?:y|w)?sh(?:anb|amb|enb|anch)[a-z]*|вторник|вт|tuesday|tue)(?:\P{L}|$)/ui',
-            3 => '/(?:^|\P{L})(?:ch?orsh(?:anb|amb|anch)[a-z]*|среда|среду|ср|wednesday|wed)(?:\P{L}|$)/ui',
-            4 => '/(?:^|\P{L})(?:p[ae]ysh(?:anb|amb|anch)[a-z]*|четверг|чт|thursday|thu)(?:\P{L}|$)/ui',
-            5 => '/(?:^|\P{L})(?:jum+a|пятница|пятницу|пт|friday|fri)(?:\P{L}|$)/ui',
-            6 => '/(?:^|\P{L})(?:sh(?:anb|amb|anch)[a-z]*|суббота|субботу|сб|saturday|sat)(?:\P{L}|$)/ui',
-            7 => '/(?:^|\P{L})(?:yaksh(?:anb|amb|anch)[a-z]*|воскресенье|воскресение|вс|sunday|sun)(?:\P{L}|$)/ui',
+            1 => '/(?:^|\P{L})(?:dush(?:an|am|anc)(?:ba|cha|ga)?\w*|dushamba|dush|понедельник\w*|пн|monday|mon)(?:\P{L}|$)/ui',
+            2 => '/(?:^|\P{L})(?:se(?:y|w)?sh(?:an|am|en|anc)(?:ba|cha|ga)?\w*|sesh|вторник\w*|вт|tuesday|tue)(?:\P{L}|$)/ui',
+            3 => '/(?:^|\P{L})(?:ch?orsh(?:an|am|anc)(?:ba|cha|ga)?\w*|chor|сред[ауы]|ср|wednesday|wed)(?:\P{L}|$)/ui',
+            4 => '/(?:^|\P{L})(?:p[ae]ysh(?:an|am|anc)(?:ba|cha|ga)?\w*|pay|четверг\w*|чт|thursday|thu)(?:\P{L}|$)/ui',
+            5 => '/(?:^|\P{L})(?:jum+a|jum|пятниц\w*|пт|friday|fri)(?:\P{L}|$)/ui',
+            6 => '/(?:^|\P{L})(?:sh(?:an|am|anc)(?:ba|cha|ga)?\w*|shan|суббот\w*|сб|saturday|sat)(?:\P{L}|$)/ui',
+            7 => '/(?:^|\P{L})(?:yaksh(?:an|am|anc)(?:ba|cha|ga)?\w*|yak|воскресень?\w*|вс|sunday|sun)(?:\P{L}|$)/ui',
         ];
 
         $found = [];
@@ -544,20 +553,33 @@ PROMPT;
     {
         $times = [];
 
-        // Explicit HH:MM
-        if (preg_match_all('/\b(\d{1,2})[:.](\d{2})\b/', $lower, $matches, PREG_SET_ORDER)) {
+        // Explicit HH:MM (including spoken "9 yarim" converted to "9:30" by normalizeSpokenNumbers)
+        if (preg_match_all('/(?<!\d)(\d{1,2})[:.](\d{2})(?!\d)/', $lower, $matches, PREG_SET_ORDER)) {
+            $hasPmContext = preg_match('/(?:kechqurun|kechki|kechasi|uyqudan\s+oldin|вечером|ночью|перед\s+сном|evening|night)/u', $lower) === 1;
+            $hasAfternoonContext = preg_match('/(?:tushda|tushlikdan\s+keyin|kunduzi|дн[её]м|после\s+обеда|afternoon)/u', $lower) === 1;
             foreach ($matches as $m) {
                 $h = (int) $m[1];
                 $min = (int) $m[2];
                 if ($h >= 0 && $h <= 23 && $min >= 0 && $min <= 59) {
+                    // Check local context right before this HH:MM
+                    $pos = strpos($lower, $m[0]);
+                    $prefix = $pos !== false ? mb_substr($lower, max(0, $pos - 28), min(28, $pos), 'UTF-8') : '';
+                    if (preg_match('/(?:kechqurun|kechki|kechasi|uyqudan|вечером|ночью|перед\s+сном|evening|night)/u', $prefix) === 1 && $h >= 1 && $h <= 11) {
+                        $h += 12;
+                    } elseif (preg_match('/(?:tushda|tushlikdan|kunduzi|дн[её]м|после\s+обеда|afternoon)/u', $prefix) === 1 && $h >= 1 && $h <= 6) {
+                        $h += 12;
+                    } elseif ($hasPmContext && !$hasAfternoonContext && $h >= 1 && $h <= 11 && preg_match('/(?:ertalab|nonushtadan|утром|завтрак|morning)/u', $prefix) !== 1 && str_contains($lower, ',') === false && count($matches) === 1) {
+                        $h += 12;
+                    }
                     $fmt = sprintf('%02d:%02d', $h, $min);
                     $times[$fmt] = $fmt;
                 }
             }
         }
 
-        // Spoken Uzbek/Russian/English hours: "ertalab 9 da", "kechqurun 9 da", "утром в 8", "evening at 9"
-        if (preg_match_all('/(?:(ertalab|tushda|kunduzi|kechqurun|kechki|kechasi|утром|днем|днём|вечером|ночью|перед\s+сном|morning|afternoon|evening|night)\s+)?(?:(?:ovqatdan|nonushtadan|tushlikdan|uyqudan)\s+(?:oldin|keyin|so\'ng|song)\s+)?(?:soat\s+|в\s+|at\s+)?(\d{1,2})(?!\s*[:.]\d)(?:\s*da|\s*часов|\s*часа|\s*am|\s*pm|\b)/u', $lower, $matches, PREG_SET_ORDER)) {
+        // Spoken Uzbek/Russian/English hours: "ertalab 9 da", "kechqurun 9 da", "tushlikdan keyin 2 da", "uyqudan oldin 10 da"
+        // Negative lookahead prevents matching "10 daqiqa", "3 kun", "30 dona", "1 tabletka", "2 hafta"!
+        if (preg_match_all('/(?:(ertalab|tushda|tushlikdan\s+keyin|kunduzi|kechqurun|kechki|kechasi|uyqudan\s+oldin|утром|днем|днём|после\s+обеда|вечером|ночью|перед\s+сном|morning|afternoon|evening|night|before\s+bed)\s+)?(?:(?:ovqatdan|nonushtadan|tushlikdan|uyqudan)\s+(?:oldin|keyin|so\'ng|song)\s+)?(?:soat\s+|в\s+|at\s+)?(\d{1,2})(?!\s*(?:[:.]\d|daqiqa|minut|kun|hafta|oy|dona|ta\b|tablet|kapsul|qoshiq|tomchi|ml\b|mg\b|mahal|marta|дн|недел|месяц|шт|таблет|капсул|раза?|раз\b|days?|weeks?|months?|pills?|tablets?))(?:\s*da(?![\p{L}])|\s*часов|\s*часа|\s*am(?![\p{L}])|\s*pm(?![\p{L}])|(?=\s*(?:[,.;\p{L}]|$)))/u', $lower, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $m) {
                 $period = preg_replace('/\s+/u', ' ', trim($m[1] ?? '')) ?? '';
                 $h = (int) $m[2];
@@ -565,12 +587,19 @@ PROMPT;
                     continue;
                 }
                 $full = $m[0];
-                if ($period === '' && !str_contains($full, 'soat') && !str_contains($full, 'da') && !str_contains($full, 'в ') && !str_contains($full, 'at ') && !str_contains($full, 'час') && !str_contains($full, 'am') && !str_contains($full, 'pm')) {
+                $hasExplicitMarker = $period !== ''
+                    || str_contains($full, 'soat')
+                    || preg_match('/\d\s*da(?![\p{L}])/u', $full) === 1
+                    || str_contains($full, 'в ')
+                    || str_contains($full, 'at ')
+                    || str_contains($full, 'час')
+                    || preg_match('/(?:am|pm)(?![\p{L}])/u', $full) === 1;
+                if (!$hasExplicitMarker) {
                     continue;
                 }
-                if ((in_array($period, ['kechqurun', 'kechki', 'kechasi', 'вечером', 'ночью', 'перед сном', 'evening', 'night'], true) || str_contains($full, 'pm')) && $h >= 1 && $h <= 11) {
+                if ((in_array($period, ['kechqurun', 'kechki', 'kechasi', 'uyqudan oldin', 'вечером', 'ночью', 'перед сном', 'evening', 'night', 'before bed'], true) || preg_match('/pm(?![\p{L}])/u', $full) === 1) && $h >= 1 && $h <= 11) {
                     $h += 12;
-                } elseif (in_array($period, ['tushda', 'kunduzi', 'днем', 'днём', 'afternoon'], true) && $h >= 1 && $h <= 6) {
+                } elseif (in_array($period, ['tushda', 'tushlikdan keyin', 'kunduzi', 'днем', 'днём', 'после обеда', 'afternoon'], true) && $h >= 1 && $h <= 6) {
                     $h += 12;
                 }
                 $fmt = sprintf('%02d:00', $h);
@@ -585,17 +614,17 @@ PROMPT;
 
     private function extractCourseDaysLocally(string $lower): ?int
     {
-        if (preg_match('/(?:^|[^\p{L}\d])(\d{1,3})\s*(?:kun|kunlik|дн(?:я|ей)|день|days?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
+        if (preg_match('/(?:^|[^\p{L}\d])(\d{1,4})\s*(?:kun|kunlik|дн(?:я|ей)|день|days?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
             $d = (int) $m[1];
-            if ($d >= 1 && $d <= 365) {
+            if ($d >= 1 && $d <= 3650) {
                 return $d;
             }
         }
-        if (preg_match('/(?:^|[^\p{L}\d])(\d{1,2})\s*(?:hafta|недел[яиь]|weeks?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
-            return min(365, max(1, (int) $m[1]) * 7);
+        if (preg_match('/(?:^|[^\p{L}\d])(\d{1,3})\s*(?:hafta|недел[яиь]|weeks?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
+            return min(3650, max(1, (int) $m[1]) * 7);
         }
         if (preg_match('/(?:^|[^\p{L}\d])(\d{1,2})\s*(?:oy|oylik|месяц(?:а|ев)?|months?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
-            return min(365, max(1, (int) $m[1]) * 30);
+            return min(3650, max(1, (int) $m[1]) * 30);
         }
         return null;
     }
@@ -639,9 +668,12 @@ PROMPT;
             '/\b(?:uchta|uch\s+ta)\b/ui' => '3 ta',
             '/\b(?:to\'rtta|tortta|to\'rt\s+ta)\b/ui' => '4 ta',
             '/\b(?:yarimta|yarim\s+ta)\b/ui' => '0.5 ta',
-            '/\bbir(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona)\b)/ui' => '1',
-            '/\bikki(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona)\b)/ui' => '2',
-            '/\buch(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona)\b)/ui' => '3',
+            '/\bbir(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy|hafta|kun)\b)/ui' => '1',
+            '/\bikki(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy|hafta|kun)\b)/ui' => '2',
+            '/\buch(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy|hafta|kun)\b)/ui' => '3',
+            '/\bbesh(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy|hafta|kun)\b)/ui' => '5',
+            '/\byetti(?=\s+(?:kun)\b)/ui' => '7',
+            '/\bo\'n(?=\s+(?:kun)\b)/ui' => '10',
             '/\b(?:oltida|olti\s*da)\b/ui' => '6 da',
             '/\b(?:yettida|yetti\s*da)\b/ui' => '7 da',
             '/\b(?:sakkizda|sakkiz\s*da)\b/ui' => '8 da',
@@ -649,6 +681,15 @@ PROMPT;
             '/\b(?:o\'nda|onda|o\'n\s*da)\b/ui' => '10 da',
             '/\b(?:o\'n\s*birda)\b/ui' => '11 da',
             '/\b(?:o\'n\s*ikkida)\b/ui' => '12 da',
+            '/\b(?:olti\s+yarim(?:da)?)\b/ui' => '6:30',
+            '/\b(?:yetti\s+yarim(?:da)?)\b/ui' => '7:30',
+            '/\b(?:sakkiz\s+yarim(?:da)?)\b/ui' => '8:30',
+            '/\b(?:to\'?qqiz\s+yarim(?:da)?)\b/ui' => '9:30',
+            '/\b(?:o\'?n\s+yarim(?:da)?)\b/ui' => '10:30',
+            '/\b(?:o\'?n\s*bir\s+yarim(?:da)?)\b/ui' => '11:30',
+            '/\b(?:o\'?n\s*ikki\s+yarim(?:da)?)\b/ui' => '12:30',
+            '/\b(\d{1,2})\s+yarim(?:da)?\b/ui' => '$1:30',
+            '/\bsoat\s+(\d{1,2})\s+30(?:\s*da)?\b/ui' => 'soat $1:30',
             '/(?:^|(?<=[\s,]))(?:одна|одну)(?=\s+(?:таблетк|капсул|ложк|шт|упаковк))/ui' => '1',
             '/(?:^|(?<=[\s,]))две(?=\s+(?:таблетк|капсул|ложк|шт|упаковк))/ui' => '2',
             '/\bone(?=\s+(?:tablets?|pills?|capsules?)\b)/ui' => '1',
@@ -693,23 +734,23 @@ PROMPT;
             $cleaned
         ) ?? $cleaned;
 
-        // 2) Remove greetings, requests, conversational fillers, and action verbs
+        // 2) Remove greetings, requests, conversational fillers, schedule words, and action verbs
         $cleaned = preg_replace(
-            '/(?:^|[^\p{L}\'])(?:assalomu\s+alaykum|assalom|salom|iltimos|menga|mening|bizga|senga|men|o\'zimga|ozimga|uchun|dorini|dorilar|dorilarni|dori|retsept|qilib|qo\'?y|qo\'?shib|qo\'?shing|qo\'?sh|qosh|yozib|yozing|yoz|eslatma|eslatib|eslat|ichishim|ichish|ichib|ichiladi|ichaman|oling|olaman|kerak|edi|bo\'ladi|boladi|bor|shuni|shu|mana|ana|hamda|ham|yoki|boshqa|keyingi|keyin|so\'ng|song|oldin|bilan|vaqtda|paytda|soatda|marta|mahal|marotaba|mahalda|haftada|kunda|kundalik|bugun|ertaga|indin|yaxshi|xo\'p|hop|rahmat|qoldi|qoldiq|qoldig\'i|dona|nonushta\w*|tushlik\w*|ovqat\w*|uyqu\w*|ertalab\w*|tushki|tushda|kunduzi|kechki|kechqurun|kechasi|soat|minut\w*|daqiqa\w*|har|kun|kunlari|kunida|kuni|ish|добавь|добавить|поставь|запиши|напомни|напоминание|лекарство|лекарства|принимать|принять|пить|нужно|надо|пожалуйста|мне|для|после|до|перед|завтрака?|обеда?|ужина?|еды|сна|натощак|сегодня|завтра|утром|днем|днём|вечером|ночью|каждый|день|ежедневно|будни|раз|потом|затем|или|чтобы|буду|хочу|во|в|add|remind|reminder|medicine|medicines|take|put|save|please|need|should|daily|every|day|weekdays|morning|afternoon|evening|night|today|tomorrow|breakfast|lunch|dinner|meal|food|bed|sleep|empty|stomach|after|before|during|with|then|also|for|me|my|at|on|pills?|tablets?|pcs|stock|left|remaining)(?=[^\p{L}\']|$)/ui',
+            '/(?:^|[^\p{L}\'])(?:assalomu\s+alaykum|assalom|salom|iltimos|menga|mening|bizga|senga|men|o\'zimga|ozimga|buni|uni|uchun|dorini|dorilar|dorilarni|dori|retsept|doktor|shifokor|vrach|do\'xtir|berdi|yozdi|buyurdi|aytgan|ichaman|ichyapman|qilib|qo\'?y|qo\'?shib|qo\'?shing|qo\'?sh|qosh|yozib|yozing|yoz|eslatma|eslatib|eslat|ichishim|ichish|ichib|ichiladi|oling|olaman|kerak|edi|bo\'ladi|boladi|bor|shuni|shu|mana|ana|hamda|ham|yoki|boshqa|keyingi|keyinroq|keyin|so\'ng|song|oldin|bilan|vaqtda|paytda|soatda|marta|mahal|marotaba|mahalda|haftada|hafta\w*|oylik|oy\b|kurs\w*|kunda|kuniga|kunlik|kundalik|muntazam|doimiy|cheksiz|toq|juft|dam\s+olish|dam|olish|yarim|bugun|ertaga|indin|yaxshi|xo\'p|hop|rahmat|qoldi|qoldiq|qoldig\'i|dona|nonushta\w*|tushlik\w*|ovqat\w*|uyqu\w*|ertalab\w*|tushki|tushda|kunduzi|kechki|kechqurun|kechasi|soat|minut\w*|daqiqa\w*|har|kun|kunlari|kunida|kuni|ish|добавь|добавить|поставь|запиши|напомни|напоминание|лекарство|лекарства|принимать|принять|пить|нужно|надо|пожалуйста|мне|для|врач|доктор|сказал|выписал|назначил|курс|недел\w*|месяц\w*|постоянно|бессрочно|неч[её]т\w*|ч[её]т\w*|выходн\w*|после|до|перед|завтрака?|обеда?|ужина?|еды|сна|натощак|сегодня|завтра|утром|днем|днём|вечером|ночью|каждый|день|ежедневно|будни|раз|раза|потом|затем|или|чтобы|буду|хочу|во|в|add|remind|reminder|medicine|medicines|doctor|prescribed|take|put|save|please|need|should|daily|every|day|weekdays|weekends?|odd|even|ongoing|course|weeks?|months?|morning|afternoon|evening|night|today|tomorrow|breakfast|lunch|dinner|meal|food|bed|sleep|empty|stomach|after|before|during|with|then|also|for|me|my|at|on|pills?|tablets?|pcs|stock|left|remaining)(?=[^\p{L}\']|$)/ui',
             ' ',
             $cleaned
         ) ?? $cleaned;
 
-        // 3) Remove weekday words including common Uzbek STT typos (e.g. "chorshancha", "seyshanba", "dushamba")
+        // 3) Remove weekday words including common Uzbek STT typos and short forms
         $cleaned = preg_replace(
-            '/(?:^|[^\p{L}])(?:dush(?:anb|amb|anch)[a-z]*|dushamba|se(?:y|w)?sh(?:anb|amb|enb|anch)[a-z]*|ch?orsh(?:anb|amb|anch)[a-z]*|p[ae]ysh(?:anb|amb|anch)[a-z]*|jum+a|yaksh(?:anb|amb|anch)[a-z]*|sh(?:anb|amb|anch)[a-z]*|понедельник|вторник|сред[ау]|четверг|пятниц[ау]|суббот[ау]|воскресень?е|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?=[^\p{L}]|$)/ui',
+            '/(?:^|[^\p{L}])(?:dush(?:an|am|anc)(?:ba|cha|ga)?\w*|dushamba|dush|se(?:y|w)?sh(?:an|am|en|anc)(?:ba|cha|ga)?\w*|sesh|ch?orsh(?:an|am|anc)(?:ba|cha|ga)?\w*|chor|p[ae]ysh(?:an|am|anc)(?:ba|cha|ga)?\w*|pay|jum+a|jum|yaksh(?:an|am|anc)(?:ba|cha|ga)?\w*|yak|sh(?:an|am|anc)(?:ba|cha|ga)?\w*|shan|понедельник\w*|пн|вторник\w*|вт|сред[ауы]|ср|четверг\w*|чт|пятниц\w*|пт|суббот\w*|сб|воскресень?\w*|вс|monday|mon|tuesday|tue|wednesday|wed|thursday|thu|friday|fri|saturday|sat|sunday|sun)(?=[^\p{L}]|$)/ui',
             ' ',
             $cleaned
         ) ?? $cleaned;
 
         // 4) Remove times, numbers with units, and standalone short connectors
         $cleaned = preg_replace('/\b\d{1,2}[:.]\d{2}\b/', ' ', $cleaned) ?? $cleaned;
-        $cleaned = preg_replace('/\b\d+(?:[.,]\d+)?\s*(?:ta\s*)?(?:tabletka|kapsula|tomchi|ml|mg|qoshiq|dona|qoldi|таблетк[аиуе]?|капсул[аыуе]?|капель|мл|мг|ложки?|шт\.?|штук[аи]?|упаковк[аи]?|da|часов|часа|am|pm)?\b/ui', ' ', $cleaned) ?? $cleaned;
+        $cleaned = preg_replace('/\b\d+(?:[.,]\d+)?\s*(?:ta\s*)?(?:tabletka|kapsula|tomchi|ml|mg|qoshiq|dona|qoldi|kun|hafta|oy|mahal|marta|daqiqa|minut|таблетк[аиуе]?|капсул[аыуе]?|капель|мл|мг|ложки?|шт\.?|штук[аи]?|упаковк[аи]?|дн(?:я|ей)|день|недел\w*|месяц\w*|da|часов|часа|am|pm)?\b/ui', ' ', $cleaned) ?? $cleaned;
         $cleaned = preg_replace('/(?:^|[^\p{L}])(?:da|ta|va|и|а|но|по|с|к|and|or|to|in|the|of|tabletka|kapsula|tomchi|qoshiq|таблетк[аиуе]?|капсул[аыуе]?|капель|ложки?|часов|часа|tablet|pill|capsule|am|pm)(?=[^\p{L}]|$)/ui', ' ', $cleaned) ?? $cleaned;
         $cleaned = trim(preg_replace('/[\s,.;:!?()"]+/u', ' ', $cleaned) ?? '');
 
@@ -717,7 +758,13 @@ PROMPT;
             return '';
         }
 
-        // 5) Keep only the medicine name (1 word, or 2 words ONLY if word 2 is a known medicine qualifier like "D", "D3", "B12", "Forte", "Plus")
+        // 4.5) Priority: if ANY known pharmacy medicine appears anywhere in the phrase (even after filler words!), pick it!
+        $knownMed = MedicineDictionary::findInText($cleaned);
+        if ($knownMed !== null) {
+            return $knownMed;
+        }
+
+        // 5) Fallback: keep only the medicine name (1 word, or 2 words ONLY if word 2 is a known medicine qualifier like "D", "D3", "B12", "Forte", "Plus")
         $words = preg_split('/\s+/u', $cleaned) ?: [];
         $first = $words[0] ?? '';
         if ($first === '' || mb_strlen($first, 'UTF-8') < 2) {

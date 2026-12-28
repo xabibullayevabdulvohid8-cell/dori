@@ -617,6 +617,42 @@ final class MedicineDictionary
     }
 
     /**
+     * Finds the first exact known pharmacy medicine inside a free-form sentence (UZ Latin or RU Cyrillic).
+     * Prefers 2-word names (e.g. "Vitamin D3", "Trombo ASS") over single-word matches.
+     */
+    public static function findInText(string $text): ?string
+    {
+        self::boot();
+        $trimmed = trim($text);
+        if ($trimmed === '') {
+            return null;
+        }
+        $isCyrillic = (bool) preg_match('/\p{Cyrillic}/u', $trimmed);
+        $norm = self::normalizeKey($trimmed);
+        if ($norm === '') {
+            return null;
+        }
+        $tokens = array_values(array_filter(explode(' ', $norm), static fn (string $t): bool => $t !== ''));
+
+        // Prefer 2-word exact matches first (e.g. "vitamin d3", "no shpa", "trombo ass")
+        for ($i = 0; $i < count($tokens) - 1; $i++) {
+            $pair = $tokens[$i] . ' ' . $tokens[$i + 1];
+            if (isset(self::$exactMap[$pair])) {
+                return $isCyrillic ? self::$exactMap[$pair]['ru'] : self::$exactMap[$pair]['uz'];
+            }
+        }
+        foreach ($tokens as $tok) {
+            if (mb_strlen($tok, 'UTF-8') < 3) {
+                continue;
+            }
+            if (isset(self::$exactMap[$tok])) {
+                return $isCyrillic ? self::$exactMap[$tok]['ru'] : self::$exactMap[$tok]['uz'];
+            }
+        }
+        return null;
+    }
+
+    /**
      * Returns up to $limit close pharmacy-drug suggestions ("Did you mean?") for an unrecognized or typoed word.
      *
      * @return array<int, string>
