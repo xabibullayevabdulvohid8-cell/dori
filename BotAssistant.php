@@ -12,12 +12,49 @@ use Throwable;
  */
 final class BotAssistant
 {
+    /**
+     * Strictly blocks 18+ / NSFW / sexual / pornographic content while keeping legitimate medical terms allowed.
+     */
+    public static function isAdultContent(string $text): bool
+    {
+        $lower = mb_strtolower(trim($text), 'UTF-8');
+        $lower = str_replace(['‘', '’', 'ʻ', 'ʼ', '`'], "'", $lower);
+        if ($lower === '') {
+            return false;
+        }
+        $patterns = [
+            '/(?:^|[^\p{L}])(?:18\+|nsfw|porno\w*|porn\w*|sex|seks\w*|erotik\w*|erotic\w*|xxx|hentai|nude\w*|naked|strip\w*|intim\w*|jinsiy\s+aloqa|fohisha\w*|prostitut\w*|escort|eskort|onlyfans|brazzers|xvideos|pornhub|onani\w*|masturb\w*|orgazm\w*|orgasm\w*|boobs|tits|pussy|dick|cock|penis\s+size|vibrator)(?=[^\p{L}]|$)/ui',
+            '/(?:^|[^\p{L}])(?:порно\w*|секс\w*|эротик\w*|голая|голые|интим\w*|минет|шлюх\w*|проститут\w*|эскорт\w*|мастурб\w*|оргазм\w*|дроч\w*|хентай|трах\w*|ебат\w*|хуй\w*|пизд\w*|бляд\w*)(?=[^\p{L}]|$)/ui',
+            '/(?:^|[^\p{L}])(?:sikish|sikay|siktir|qotoq|amliq|jalab|fohisha|ko\'?t\s*ber)(?=[^\p{L}]|$)/ui',
+        ];
+        foreach ($patterns as $rx) {
+            if (preg_match($rx, $lower) === 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static function adultRefusal(string $lang = 'uz'): string
+    {
+        return match ($lang) {
+            'ru' => "🚫 <b>Темы 18+ здесь ограничены.</b>\n\nЯ могу поболтать на добрые темы, рассказать шутку или интересный факт, подсказать по здоровью или напомнить о лекарствах! 😊",
+            'en' => "🚫 <b>18+ topics are restricted here.</b>\n\nI’m happy to chat about friendly topics, share a joke or fun fact, give general health tips, or manage your medicine reminders! 😊",
+            default => "🚫 <b>18+ mavzular bu botda cheklangan.</b>\n\nKeling, foydali va qiziqarli mavzularda gaplashamiz! Xohlasangiz <b>latifa</b>, <b>qiziqarli fakt</b>, <b>topishmoq</b> aytib beraman yoki dori va salomatlik bo‘yicha yordam beraman. 😊",
+        };
+    }
+
     public static function reply(string $text, string $patientName = '', string $lang = 'uz', string $timezone = 'Asia/Tashkent'): string
     {
         $clean = trim($text);
         $lower = mb_strtolower($clean, 'UTF-8');
         $lower = str_replace(['‘', '’', 'ʻ', 'ʼ', '`'], "'", $lower);
         $name = trim($patientName) !== '' ? Support::escape(trim($patientName)) : ($lang === 'ru' ? 'друг' : ($lang === 'en' ? 'friend' : 'do‘stim'));
+
+        // 0) Strict 18+ content guard
+        if (self::isAdultContent($clean)) {
+            return self::adultRefusal($lang);
+        }
 
         // 1) Creator questions
         if (self::matchesAny($lower, [
@@ -126,30 +163,156 @@ final class BotAssistant
             };
         }
 
-        // 8) Optional LLM reply if GEMINI_API_KEY is configured in .env
+        // 8) Entertaining, warm everyday conversation (keeps users engaged & never bored!)
+        if (self::matchesAny($lower, ['latifa', 'hazil', 'anekdot', 'kulgi', 'kulguli', 'анекдот', 'шутк', 'рассмеш', 'joke', 'funny'])) {
+            return self::randomJoke($lang);
+        }
+        if (self::matchesAny($lower, ['qiziqarli fakt', 'fakt', 'bilasizmi', 'foydali fakt', 'факт', 'интересн', 'fact'])) {
+            return self::randomFact($lang);
+        }
+        if (self::matchesAny($lower, ['topishmoq', 'jumboq', 'загадк', 'riddle'])) {
+            return self::randomRiddle($lang);
+        }
+        if (self::matchesAny($lower, ['zerikdim', 'zerikarli', 'zerik', 'nima qilay', 'bir narsa ayt', 'gaplashaylik', 'suhbat', 'скучно', 'поговори', 'развлеки', 'bored', 'talk to me', 'chat with me'])) {
+            return match ($lang) {
+                'ru' => "Не скучайте, <b>{$name}</b>! Вот мини-факт:\n\n" . self::randomFact('ru') . "\n\nНапишите <b>«шутка»</b>, <b>«факт»</b> или <b>«загадка»</b> — поболтаем! 😄",
+                'en' => "Let’s fix that boredom, <b>{$name}</b>!\n\n" . self::randomFact('en') . "\n\nTry typing <b>“joke”</b>, <b>“fact”</b>, or <b>“riddle”</b>! 😄",
+                default => "Zerikmang, <b>{$name}</b>! Mana sizga bitta qiziq fakt:\n\n" . self::randomFact('uz') . "\n\nYana xohlasangiz <b>«latifa»</b>, <b>«fakt»</b> yoki <b>«topishmoq»</b> deb yozing! 😄",
+            };
+        }
+        if (self::matchesAny($lower, ['charchadim', 'xafaman', 'yolgizman', "yolg'izman", 'tushkun', 'kayfiyat yo', 'устал', 'грустно', 'плохое настроение', 'tired', 'sad', 'lonely'])) {
+            return match ($lang) {
+                'ru' => "Держитесь, <b>{$name}</b>! 💙\n\nСделайте глубокий вдох, выпейте стакан воды и отдохните 10 минут. Вы справляетесь отлично! Если хотите, напишите <b>«шутка»</b> — подниму настроение.",
+                'en' => "Hang in there, <b>{$name}</b>! 💙\n\nTake a deep breath, drink a glass of water, and rest for 10 minutes. Want a <b>“joke”</b> to brighten your mood?",
+                default => "Bardam bo‘ling, <b>{$name}</b>! 💙\n\nChuqur nafas oling, bir stakan suv iching va ozgina dam oling. Har bir qiyin kun o‘tadi! Kayfiyat ko‘tarish uchun <b>«latifa»</b> deb yozishingiz mumkin. 😊",
+            };
+        }
+        if (self::matchesAny($lower, ['xayrli tong', 'ertadan', 'доброе утро', 'good morning'])) {
+            return match ($lang) {
+                'ru' => "Доброе утро, <b>{$name}</b>! ☀️ Отличного и здорового дня! Не забудьте стакан воды и утренние лекарства.",
+                'en' => "Good morning, <b>{$name}</b>! ☀️ Wishing you a bright, healthy day!",
+                default => "Xayrli tong, <b>{$name}</b>! ☀️ Kuningiz barakali va sog‘lom o‘tsin! Ertalabki bir stakan suvni ham unutmang!",
+            };
+        }
+        if (self::matchesAny($lower, ['xayrli tun', 'xayrli kech', 'uxlayman', 'спокойной ночи', 'добрый вечер', 'good night', 'good evening'])) {
+            return match ($lang) {
+                'ru' => "Спокойной ночи, <b>{$name}</b>! 🌙 Крепкого сна — завтра снова буду рядом.",
+                'en' => "Good night, <b>{$name}</b>! 🌙 Sweet dreams — see you tomorrow!",
+                default => "Xayrli tun, <b>{$name}</b>! 🌙 Shirin tushlar ko‘ring, yaxshi dam oling — ertaga yana xizmatingizdaman!",
+            };
+        }
+        if (self::matchesAny($lower, ['isming nima', 'yoshin nech', 'qayerdansan', 'nima qilyapsan', 'nima yangilik', 'uylanganmisan', 'robotmisan', 'как тебя зовут', 'чем занимаешься', 'сколько тебе лет', 'what is your name', 'how old are you', 'what are you doing'])) {
+            return match ($lang) {
+                'ru' => "Меня зовут <b>Dori Vaqti</b>! 🤖\nЖиву в облаке, работаю 24/7, не сплю и слежу, чтобы все вовремя пили лекарства. А как у вас дела, <b>{$name}</b>?",
+                'en' => "I’m <b>Dori Vaqti</b>! 🤖\nI live in the cloud, work 24/7 without coffee, and keep your health on schedule. How’s your day going, <b>{$name}</b>?",
+                default => "Mening ismim <b>Dori Vaqti</b>! 🤖\nBulutli serverda yashayman, uxlamayman, charchamayman va 24/7 salomatligingiz haqida qayg‘uraman! O‘zingizda nima gaplar, <b>{$name}</b>? 😊",
+            };
+        }
+        if (self::matchesAny($lower, ['choy', 'ovqat', 'osh', 'qorin och', 'kofe', 'кофе', 'чай', 'еда', 'обед', 'coffee', 'tea', 'hungry', 'food'])) {
+            return match ($lang) {
+                'ru' => "Приятного аппетита, <b>{$name}</b>! 🍵 Главное — не забывайте запивать лекарства чистой водой, а не чаем или кофе.",
+                'en' => "Enjoy your meal, <b>{$name}</b>! 🍵 Tip: take medicines with plain water rather than tea or coffee.",
+                default => "Yoqimli ishtaha, <b>{$name}</b>! 🍵 Kichik maslahat: dorilarni choy yoki kofe emas, oddiy iliq suv bilan ichish eng foydalisi!",
+            };
+        }
+
+        // 9) Optional LLM reply if GEMINI_API_KEY is configured in .env
         $llmReply = self::tryLlmReply($clean, $name, $lang, false);
         if ($llmReply !== null) {
             return $llmReply;
         }
 
-        // 9) Polite, helpful fallback
-        return match ($lang) {
-            'ru' => "Я понял вас, <b>{$name}</b>! 😊\n\n"
-                . "Вы можете:\n"
-                . "• Написать лекарство (например: <i>«Аспирин каждый день утром в 9 на 14 дней»</i>)\n"
-                . "• Описать симптом (например: <i>«у меня грипп»</i>, <i>«болит голова»</i>)\n"
-                . "• Отправить 🎙 <b>голосовое сообщение</b> или сказать <i>«очисти чат»</i>",
-            'en' => "Got it, <b>{$name}</b>! 😊\n\n"
-                . "You can:\n"
-                . "• Type a medicine (e.g. <i>“Aspirin daily at 9 for 14 days”</i>)\n"
-                . "• Describe a symptom (e.g. <i>“I have the flu”</i>, <i>“headache”</i>)\n"
-                . "• Send a 🎙 <b>voice message</b> or say <i>“clear chat”</i>",
-            default => "Tushundim, <b>{$name}</b>! 😊\n\n"
-                . "Menga bemalol yozishingiz yoki ovoz bilan aytishingiz mumkin:\n"
-                . "• Dori jadvali: <i>«Kardiomagnil har kuni ertalab 9 da 14 kun»</i>\n"
-                . "• Kasallik/alomat: <i>«Men gripp bo‘lib qoldim»</i>, <i>«Boshim og‘riyapti»</i>\n"
-                . "• Yoki hammasini tozalash: <i>«Chatni tozala»</i>",
+        // 10) Lively, varied fallback (never leaves the user bored!)
+        $uzReplies = [
+            "Qiziq gap, <b>{$name}</b>! 😄\n\nMana sizga tezkor qiziq fakt:\n" . self::randomFact('uz') . "\n\n<i>(«latifa», «fakt», «topishmoq» deb yozing yoki dori qo‘shing!)</i>",
+            "Men shu yerdaman, <b>{$name}</b>! 😊\n\nZeriktirmaslik uchun bitta kichik hazil:\n" . self::randomJoke('uz'),
+            "Tushundim, <b>{$name}</b>! 👍\n\nKeling, bitta topishmoq:\n" . self::randomRiddle('uz'),
+        ];
+        $ruReplies = [
+            "Интересно, <b>{$name}</b>! 😄\n\nВот факт для настроения:\n" . self::randomFact('ru') . "\n\n<i>(Напишите «шутка», «факт» или «загадка»!)</i>",
+            "Я на связи, <b>{$name}</b>! 😊\n\nДержите короткую шутку:\n" . self::randomJoke('ru'),
+        ];
+        $enReplies = [
+            "Nice one, <b>{$name}</b>! 😄\n\nHere’s a fun fact:\n" . self::randomFact('en') . "\n\n<i>(Try “joke”, “fact”, or “riddle”!)</i>",
+            "I’m here, <b>{$name}</b>! 😊\n\nHere’s a quick laugh:\n" . self::randomJoke('en'),
+        ];
+        $pool = match ($lang) {
+            'ru' => $ruReplies,
+            'en' => $enReplies,
+            default => $uzReplies,
         };
+        return $pool[random_int(0, count($pool) - 1)];
+    }
+
+    private static function randomJoke(string $lang): string
+    {
+        $uz = [
+            "😄 — Shifokor, men hammaga ishonmay qo‘ydim.\n— Rostdanmi?\n— Sizga ham ishonmayapman!",
+            "😄 — Men parhezga o‘tdim: soat 18:00 dan keyin ovqat yemayman!\n— Zo‘r! Soat necha?\n— 17:59… tezroq oshni uzating!",
+            "😄 — Qon bosimim yaxshimi, doktor?\n— Juda yaxshi! Agar kosmonavt bo‘lmaganingizda edi, hozir dori yozardim.",
+            "😄 Bemor: «Doktor, kechasi uxlay olmayapman!»\nShifokor: «Uchta qadimgi son sanang.»\nBemor: «1000 ga yetdim — qo‘ylar endi menga qarz bermoqchi!»",
+            "😄 — Nega ko‘p suv ichyapsan?\n— Bot aytdi: «Sog‘lom bo‘lasan». Mana endi choynak bilan do‘stlashdim!",
+            "😄 — Menga dori yozing, eslab qolishim yomon!\n— Qanaqa dori?\n— Siz hozir nima degandingiz?",
+        ];
+        $ru = [
+            "😄 — Доктор, я всё забываю!\n— И давно это у вас?\n— Что давно?",
+            "😄 — Я на диете: после 18:00 не ем!\n— А сколько сейчас?\n— 17:59, подайте плов побыстрее!",
+            "😄 — Доктор, меня все игнорируют.\n— Следующий!",
+            "😄 Врач: «Пейте больше воды!»\nПациент: «Теперь у меня кулер — лучший друг.»",
+        ];
+        $en = [
+            "😄 Doctor: “You need more water.”\nPatient: “Great, now I’m a houseplant with Wi-Fi.”",
+            "😄 Patient: “Doctor, I keep forgetting things!”\nDoctor: “How long has this been happening?”\nPatient: “How long has what been happening?”",
+            "😄 Why did the pill go to school? To become a little smarter capsule!",
+        ];
+        $pool = match ($lang) { 'ru' => $ru, 'en' => $en, default => $uz };
+        return $pool[random_int(0, count($pool) - 1)];
+    }
+
+    private static function randomFact(string $lang): string
+    {
+        $uz = [
+            "🧠 <b>Fakt:</b> Inson miyasining taxminan 75% qismi suvdan iborat — shuning uchun suv ichish xotira va kayfiyatni tez ko‘taradi!",
+            "❤️ <b>Fakt:</b> Yuragingiz bir kunda o‘rtacha 100 000 marta uradi — hech qanday tanaffussiz!",
+            "😴 <b>Fakt:</b> 7–8 soatlik sifatli uyqu immunitetni 3 barobarga kuchaytirishga yordam beradi.",
+            "🚶 <b>Fakt:</b> Kuniga atigi 20 daqiqa piyoda yurish stress gormonlarini sezilarli pasaytiradi.",
+            "😊 <b>Fakt:</b> Chin dildan kulish 15–20 daqiqa yengil mashq qilgandek yurakka foyda beradi!",
+            "💊 <b>Fakt:</b> Dorilarni doim oddiy suv bilan ichgan ma’qul — choy, kofe yoki sharbat ularning ta’sirini o‘zgartirishi mumkin.",
+        ];
+        $ru = [
+            "🧠 <b>Факт:</b> Мозг на ~75% состоит из воды — стакан воды помогает концентрации.",
+            "❤️ <b>Факт:</b> Сердце делает около 100 000 ударов в день без выходных!",
+            "😴 <b>Факт:</b> Сон 7–8 часов заметно укрепляет иммунитет.",
+            "💊 <b>Факт:</b> Запивайте лекарства простой водой, а не чаем или кофе.",
+        ];
+        $en = [
+            "🧠 <b>Fact:</b> Your brain is about 75% water — hydration boosts focus!",
+            "❤️ <b>Fact:</b> Your heart beats around 100,000 times every single day.",
+            "😴 <b>Fact:</b> Getting 7–8 hours of sleep strongly supports your immune system.",
+            "💊 <b>Fact:</b> Always take pills with plain water rather than tea or coffee.",
+        ];
+        $pool = match ($lang) { 'ru' => $ru, 'en' => $en, default => $uz };
+        return $pool[random_int(0, count($pool) - 1)];
+    }
+
+    private static function randomRiddle(string $lang): string
+    {
+        $uz = [
+            "🤔 <b>Topishmoq:</b> Ko‘zi yo‘q, lekin ko‘rsatadi; oyog‘i yo‘q, lekin yuradi. U nima?\nJavob: <tg-spoiler>Soat</tg-spoiler>",
+            "🤔 <b>Topishmoq:</b> Qancha ko‘p olsang, shuncha katta bo‘ladi. U nima?\nJavob: <tg-spoiler>Chuqur</tg-spoiler>",
+            "🤔 <b>Topishmoq:</b> Ertalab 4 oyoqda, kunduzi 2 oyoqda, kechqurun 3 oyoqda yuradigan kim?\nJavob: <tg-spoiler>Inson</tg-spoiler>",
+            "🤔 <b>Topishmoq:</b> Og‘zi yo‘q, lekin hamma savolga javob beradi. U nima?\nJavob: <tg-spoiler>Kitob</tg-spoiler>",
+        ];
+        $ru = [
+            "🤔 <b>Загадка:</b> Без рук, без ног, а всё время идёт. Что это?\nОтвет: <tg-spoiler>Часы</tg-spoiler>",
+            "🤔 <b>Загадка:</b> Чем больше из неё берёшь, тем больше она становится.\nОтвет: <tg-spoiler>Яма</tg-spoiler>",
+        ];
+        $en = [
+            "🤔 <b>Riddle:</b> What has hands, but can’t clap?\nAnswer: <tg-spoiler>A clock</tg-spoiler>",
+            "🤔 <b>Riddle:</b> The more you take, the more you leave behind. What is it?\nAnswer: <tg-spoiler>Footsteps</tg-spoiler>",
+        ];
+        $pool = match ($lang) { 'ru' => $ru, 'en' => $en, default => $uz };
+        return $pool[random_int(0, count($pool) - 1)];
     }
 
     /**
@@ -866,8 +1029,8 @@ final class BotAssistant
             $model = Env::get('GEMINI_MODEL', 'gemini-2.5-flash');
             $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode($model) . ':generateContent?key=' . rawurlencode($geminiKey);
             $sys = $healthMode
-                ? "You are Dori Vaqti, created by Abdulvohid. Answer in {$lang} briefly (max 6 short bullet lines): list commonly used OTC options and safe home care for the user's symptom. Do NOT prescribe prescription-only drugs or exact pediatric doses. Mention 103 for red flags."
-                : "You are Dori Vaqti, a friendly medicine reminder Telegram bot created by Abdulvohid. If asked who created you, say: 'Abdulvohid meni yaratgan!' (in the user's language). Respond warmly, concisely (max 5 short lines), in {$lang}.";
+                ? "You are Dori Vaqti, created by Abdulvohid. Strictly refuse any 18+/NSFW/sexual/adult topics politely. Answer in {$lang} briefly (max 6 short bullet lines): list commonly used OTC options and safe home care for the user's symptom. Do NOT prescribe prescription-only drugs or exact pediatric doses. Mention 103 for red flags."
+                : "You are Dori Vaqti, a lively, witty, family-friendly medicine reminder Telegram bot created by Abdulvohid. Strictly refuse any 18+/NSFW/sexual/pornographic/adult topics politely. If asked who created you, say: 'Abdulvohid meni yaratgan!' (in the user's language). Keep the user entertained, respond warmly and concisely (max 5 short lines), in {$lang}.";
             $body = json_encode([
                 'systemInstruction' => ['parts' => [['text' => $sys]]],
                 'contents' => [['parts' => [['text' => "User ({$name}): {$text}"]]]],

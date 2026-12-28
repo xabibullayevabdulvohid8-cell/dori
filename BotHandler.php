@@ -103,6 +103,12 @@ final class BotHandler
             return;
         }
 
+        // Strict 18+ topic block (never saved as a name or medicine)
+        if (BotAssistant::isAdultContent($text)) {
+            $this->telegram->sendMessage($chatId, BotAssistant::adultRefusal($lang), $this->mainMenuKeyboard($lang));
+            return;
+        }
+
         if (in_array($text, ['/cancel', '❌ Bekor qilish', '❌ Отмена', '❌ Cancel'], true)) {
             $this->clearState($chatId);
             if (empty($user['patient_name'])) {
@@ -201,9 +207,9 @@ final class BotHandler
         }
 
         // Allow natural typed recipe or quick reply when idle (e.g. "Kardiomagnil har kuni 09:00 14 kun")
-        // Do NOT treat pure questions ("seni kim yaratgan?", "nima qila olasan?") as medicine names!
+        // Do NOT treat pure questions or fun chat ("zerikdim", "latifa", "seni kim yaratgan?") as medicine names!
         $looksLikeQuestion = str_contains($text, '?')
-            || preg_match('/(?:kim\s+yarat|kim\s+yas|muallif|yaratuvch|egasi\s+kim|nima\s+qila\s+ol|sen\s+kimsan|qanday\s+ishla|soat\s+necha|qaysi\s+dori|nima\s+ichay|assalom|salom|rahmat|raxmat|tashakkur|yordam|кто\s+тебя|кто\s+создал|автор|что\s+ты\s+уме|как\s+работ|привет|спасибо|помощь|who\s+created|who\s+made|what\s+can\s+you|hello|hi|thank|help)/ui', $text) === 1;
+            || preg_match('/(?:kim\s+yarat|kim\s+yas|muallif|yaratuvch|egasi\s+kim|nima\s+qila\s+ol|sen\s+kimsan|qanday\s+ishla|soat\s+necha|qaysi\s+dori|nima\s+ichay|assalom|salom|rahmat|raxmat|tashakkur|yordam|zerik|latifa|hazil|anekdot|kulgi|fakt|topishmoq|charchad|xafaman|yolg\'?iz|xayrli|isming|yoshin|qayerda|uylangan|robot|nima\s+qilyaps|nima\s+yangilik|choy|ovqat|kofe|qalays|yaxshimis|кто\s+тебя|кто\s+создал|автор|что\s+ты\s+уме|как\s+работ|привет|спасибо|помощь|скучн|анекдот|шутк|факт|загадк|устал|грустн|доброе|спокойной|who\s+created|who\s+made|what\s+can\s+you|hello|hi|thank|help|bored|joke|funny|fact|riddle|tired|sad|good\s+morning|good\s+night)/ui', $text) === 1;
         if (!$looksLikeQuestion && $this->tryHandleNaturalInput($user, $text, false)) {
             return;
         }
@@ -1845,6 +1851,17 @@ final class BotHandler
         // 2) Delete-all / clear-chat ALWAYS overrides ANY state (awaiting_name, voice_recipe_times, etc.)!
         if ($this->isDeleteAllCommand($transcript)) {
             $this->askConfirmDeleteAll($chatId, $lang, $statusMsgId);
+            return;
+        }
+
+        // 2.5) Strict 18+ topic block in voice messages too
+        if (BotAssistant::isAdultContent($transcript)) {
+            $refuse = BotAssistant::adultRefusal($lang);
+            if ($statusMsgId > 0) {
+                $this->telegram->editMessageText($chatId, $statusMsgId, $refuse);
+            } else {
+                $this->telegram->sendMessage($chatId, $refuse, $this->mainMenuKeyboard($lang));
+            }
             return;
         }
 
