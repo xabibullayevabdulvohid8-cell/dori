@@ -193,6 +193,13 @@ final class BotHandler
             return;
         }
 
+        // Check symptom/illness OTC guide BEFORE natural recipe parsing (so "men girep bolib qoldim" is never saved as a medicine!)
+        $symptomAdvice = BotAssistant::matchSymptomAdvice($text, $lang);
+        if ($symptomAdvice !== null) {
+            $this->telegram->sendMessage($chatId, $symptomAdvice, $this->mainMenuKeyboard($lang));
+            return;
+        }
+
         // Allow natural typed recipe or quick reply when idle (e.g. "Kardiomagnil har kuni 09:00 14 kun")
         // Do NOT treat pure questions ("seni kim yaratgan?", "nima qila olasan?") as medicine names!
         $looksLikeQuestion = str_contains($text, '?')
@@ -1824,10 +1831,20 @@ final class BotHandler
         }
 
         if ($this->isDeleteAllCommand($transcript)) {
+            $delFromMsg = $statusMsgId > 0 ? $statusMsgId : (int) ($message['message_id'] ?? 0);
+            $this->executeDeleteAllUserData('', $user, $delFromMsg);
+            return;
+        }
+
+        // Check symptom/illness OTC guide BEFORE natural recipe parsing!
+        $voiceAdvice = BotAssistant::matchSymptomAdvice($transcript, $lang);
+        if ($voiceAdvice !== null) {
+            $body = sprintf("🎙 <i>«%s»</i>\n\n%s", Support::escape($transcript), $voiceAdvice);
             if ($statusMsgId > 0) {
-                $this->telegram->editMessageText($chatId, $statusMsgId, sprintf('🎙 <i>«%s»</i>', Support::escape($transcript)));
+                $this->telegram->editMessageText($chatId, $statusMsgId, $body);
+            } else {
+                $this->telegram->sendMessage($chatId, $body, $this->mainMenuKeyboard($lang));
             }
-            $this->askConfirmDeleteAll($chatId, $lang);
             return;
         }
 
@@ -2490,10 +2507,16 @@ final class BotHandler
         }
         $patterns = [
             'hamma narsani o\'chir', 'hamma narsani ochir', 'hammasini o\'chir', 'hammasini ochir',
-            'barcha ma\'lumotlarni o\'chir', 'barcha malumotlarni ochir', 'tozalab tasha',
+            'barcha ma\'lumotlarni o\'chir', 'barcha malumotlarni ochir', 'tozalab tasha', 'tozalab yubor',
+            'chatni tozala', 'chatbi tozala', 'chatdi tozala', 'chat tozala', 'chatni tozalash',
+            'chatni o\'chir', 'chatni ochir', 'hammasini tozala', 'hamma narsani tozala',
+            'yozishmalarni tozala', 'yozishmalarni o\'chir', 'yozishmalarni ochir', 'yozishmani tozala', 'yozishmani o\'chir', 'yozishmani ochir',
             'akkauntimni o\'chir', 'akkauntimni ochir', 'noldan boshla',
-            'удали всё', 'удали все', 'удалить всё', 'удалить все', 'очисти всё', 'очисти все', 'сбросить всё', 'удали аккаунт',
+            'удали всё', 'удали все', 'удалить всё', 'удалить все', 'очисти всё', 'очисти все',
+            'очисти чат', 'очистить чат', 'удали чат', 'удалить чат', 'очисти переписку', 'удали переписку',
+            'сбросить всё', 'удали аккаунт',
             'delete everything', 'delete all', 'wipe my data', 'reset everything', 'clear all',
+            'clear chat', 'wipe chat', 'clean chat', 'delete chat',
         ];
         foreach ($patterns as $p) {
             if (str_contains($lower, $p)) {
@@ -2549,11 +2572,15 @@ final class BotHandler
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
             }
-            $this->telegram->answerCallbackQuery($callbackId, 'Xatolik yuz berdi', true);
+            if ($callbackId !== '') {
+                $this->telegram->answerCallbackQuery($callbackId, 'Xatolik yuz berdi', true);
+            }
             throw $e;
         }
 
-        $this->telegram->answerCallbackQuery($callbackId, 'O‘chirildi 🗑');
+        if ($callbackId !== '') {
+            $this->telegram->answerCallbackQuery($callbackId, 'O‘chirildi 🗑');
+        }
 
         // Delete up to last 200 sequential private-chat messages (Telegram allows bots to remove messages <= 48h old)
         if ($messageId > 0) {

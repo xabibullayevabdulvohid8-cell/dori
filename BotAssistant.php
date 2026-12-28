@@ -7,8 +7,8 @@ namespace DoriBot;
 use Throwable;
 
 /**
- * Friendly conversational responder for free-text questions in @dori_time_bot (UZ / RU / EN).
- * Always credits Abdulvohid as the creator and stays medically safe (no prescribing).
+ * Friendly conversational responder & general OTC health-info guide for @dori_time_bot (UZ / RU / EN).
+ * Always credits Abdulvohid as the creator and includes a clear doctor/103 safety disclaimer.
  */
 final class BotAssistant
 {
@@ -39,15 +39,15 @@ final class BotAssistant
             'hello', 'hi', 'hey', 'good morning', 'good evening', 'how are you',
         ]) && mb_strlen($lower, 'UTF-8') <= 40) {
             return match ($lang) {
-                'ru' => "Здравствуйте, <b>{$name}</b>! 👋\n\nЧем могу помочь? Можете написать название лекарства, отправить 🎙 голосовое сообщение или задать вопрос.",
-                'en' => "Hello, <b>{$name}</b>! 👋\n\nHow can I help? Type a medicine, send a 🎙 voice message, or ask me a question.",
-                default => "Assalomu alaykum, <b>{$name}</b>! 👋\n\nQanday yordam bera olaman? Dori qo‘shishingiz, 🎙 ovozli xabar yuborishingiz yoki menga savol yozishingiz mumkin.",
+                'ru' => "Здравствуйте, <b>{$name}</b>! 👋\n\nЧем могу помочь? Можете написать название лекарства, отправить 🎙 голосовое сообщение или описать самочувствие.",
+                'en' => "Hello, <b>{$name}</b>! 👋\n\nHow can I help? Type a medicine, send a 🎙 voice message, or describe how you feel.",
+                default => "Assalomu alaykum, <b>{$name}</b>! 👋\n\nQanday yordam bera olaman? Dori qo‘shishingiz, 🎙 ovozli xabar yuborishingiz yoki kasallik/alomatlaringizni yozishingiz mumkin.",
             };
         }
 
         // 3) Thanks / praise
         if (self::matchesAny($lower, [
-            'rahmat', 'raxmat', 'tashakkur', 'barakalla', 'zor', 'zo\'r', 'ajoyib', 'gap yo\'q', 'yaxshi bot', 'malades',
+            'rahmat', 'raxmat', 'tashakkur', 'barakalla', 'zor', "zo'r", 'ajoyib', "gap yo'q", 'yaxshi bot', 'malades',
             'спасибо', 'благодарю', 'молодец', 'круто', 'отлично', 'класс', 'хороший бот',
             'thank', 'thanks', 'awesome', 'great', 'good job', 'nice',
         ]) && mb_strlen($lower, 'UTF-8') <= 45) {
@@ -62,7 +62,7 @@ final class BotAssistant
         if (self::matchesAny($lower, [
             'soat necha', 'soat qancha', 'vaqt qancha', 'bugun qaysi kun', 'bugun sana', 'nechanchi sana',
             'который час', 'сколько времени', 'какой сегодня день', 'какая дата',
-            'what time', 'what day', 'today\'s date',
+            'what time', 'what day', "today's date",
         ])) {
             $now = Support::userLocalNow($timezone);
             $dayName = Support::weekdayLabels($lang)[(int) $now->format('N')];
@@ -75,71 +75,768 @@ final class BotAssistant
             };
         }
 
-        // 5) Medical symptoms / prescribing safety check
+        // 5) Comprehensive illness / symptom OTC reference guide (28 common conditions + urgent 103 warnings)
+        $advice = self::matchSymptomAdvice($clean, $lang);
+        if ($advice !== null) {
+            return $advice;
+        }
+
+        // 6) Generic "what medicine should I take" prompt
         if (self::matchesAny($lower, [
-            'qaysi dori', 'nima ichay', 'qanaqa dori', 'boshim og', 'oshqozon', 'isitma', 'harorat', 'bosim', 'tomog\'im', 'yo\'tal', 'shamolladim', 'davola', 'tashxis', 'maslahat ber',
-            'какое лекарство', 'что выпить', 'болит голова', 'температура', 'давление', 'кашель', 'простуда', 'лечение', 'диагноз',
-            'what medicine', 'which drug', 'headache', 'fever', 'blood pressure', 'cough', 'cold', 'diagnose', 'prescribe',
+            'qaysi dori', 'nima ichay', 'qanaqa dori', 'davola', 'tashxis', 'maslahat ber', 'kasal',
+            'какое лекарство', 'что выпить', 'лечение', 'диагноз', 'болею',
+            'what medicine', 'which drug', 'diagnose', 'prescribe', 'sick',
         ])) {
+            $llmHealth = self::tryLlmReply($clean, $name, $lang, true);
+            if ($llmHealth !== null) {
+                return $llmHealth . self::disclaimer($lang);
+            }
             return match ($lang) {
-                'ru' => "🩺 <b>Я не могу назначать лекарства или ставить диагноз.</b>\n\nОбратитесь к врачу (в экстренной ситуации звоните <b>103</b>).\n\nА когда врач выпишет рецепт — отправьте его мне текстом или 🎙 голосом, и я буду напоминать вовремя!",
-                'en' => "🩺 <b>I cannot prescribe medicines or give medical diagnoses.</b>\n\nPlease consult a doctor (call <b>103</b> in emergencies).\n\nOnce prescribed, send it here by text or 🎙 voice and I’ll remind you on time!",
-                default => "🩺 <b>Men shifokor emasman — dori tavsiya qila olmayman yoki tashxis qo‘ya olmayman.</b>\n\nSog‘lig‘ingiz bezovta qilsa, shifokorga murojaat qiling (shoshilinch holatda <b>103</b> ga qo‘ng‘iroq qiling).\n\nShifokor yozib bergan dorilarni menga yozma yoki 🎙 ovozli yuborsangiz, o‘z vaqtida eslatib turaman!",
+                'ru' => "🩺 Напишите, что именно беспокоит — например: <i>«у меня грипп»</i>, <i>«болит голова»</i>, <i>«кашель»</i>, <i>«аллергия»</i>, <i>«болит горло»</i>, <i>«болит живот»</i>, <i>«давление»</i>.\n\nЯ подскажу общие популярные средства и меры ухода." . self::disclaimer($lang),
+                'en' => "🩺 Tell me what’s bothering you — e.g. <i>“I have the flu”</i>, <i>“headache”</i>, <i>“cough”</i>, <i>“allergy”</i>, <i>“sore throat”</i>, <i>“stomach ache”</i>.\n\nI’ll share common OTC options and home care tips." . self::disclaimer($lang),
+                default => "🩺 Aynan nima bezovta qilayotganini yozing yoki ovoz bilan ayting — masalan:\n<i>«Men gripp bo‘lib qoldim»</i>, <i>«Boshim og‘riyapti»</i>, <i>«Tomog‘im og‘riyapti»</i>, <i>«Yo‘tal»</i>, <i>«Allergiya»</i>, <i>«Oshqozonim og‘riyapti»</i>, <i>«Qon bosimi»</i>.\n\nO‘sha holat bo‘yicha umumiy ma’lumot va ko‘p qo‘llaniladigan dorilarni ko‘rsataman." . self::disclaimer($lang),
             };
         }
 
-        // 6) How to use / capabilities / help
+        // 7) How to use / capabilities / help
         if (self::matchesAny($lower, [
-            'nima qila olasan', 'sen kimsan', 'kimsan', 'qanday ishlaydi', 'qanday qo\'shaman', 'qanday qosh', 'yordam', 'qo\'llanma', 'funksiyalar', 'nimalar bor', 'mini ilova', 'sayt',
+            'nima qila olasan', 'sen kimsan', 'kimsan', 'qanday ishlaydi', "qanday qo'shaman", 'qanday qosh', 'yordam', "qo'llanma", 'funksiyalar', 'nimalar bor', 'mini ilova', 'sayt',
             'что ты умеешь', 'кто ты', 'как работает', 'как добавить', 'помощь', 'инструкция', 'мини приложение', 'сайт',
             'what can you do', 'who are you', 'how does it work', 'how to add', 'help', 'guide', 'mini app',
         ])) {
             return match ($lang) {
                 'ru' => "🤖 <b>Я — Dori Vaqti!</b> Вот чем я помогаю:\n\n"
-                    . "• <b>💊 Добавить лекарство</b> — выбрать дни, время и срок\n"
-                    . "• <b>🎙 Голосом или текстом</b> — напишите/скажите: <i>«Во вторник Кардиомагнил утром в 9 на 14 дней»</i>\n"
-                    . "• <b>📋 Моё расписание</b> — посмотреть, изменить, пополнить остаток (+10)\n"
-                    . "• <b>🔔 Умные напоминания</b> — текстом и голосом AI, называя вас по имени\n"
-                    . "• <b>⚙️ Настройки</b> — язык (UZ/RU/EN), пол голоса, тихие часы и близкий человек",
+                    . "• <b>💊 Добавить лекарство</b> — дни (Har kuni/Пн–Пт/Нечёт/Чёт/Выходные), время 24ч (+30 мин), 2×/3× и свой курс (2,3,5,7… или постоянно)\n"
+                    . "• <b>🎙 Голосом или текстом</b> — скажите рецепт или <i>«у меня грипп»</i> / <i>«очисти чат»</i>\n"
+                    . "• <b>📋 Моё расписание</b> — смотреть, менять дни/время/курс, пополнить остаток (+10)\n"
+                    . "• <b>🩺 Справка по симптомам</b> — общие советы при простуде, головной боли, аллергии и др.\n"
+                    . "• <b>🔔 Умные напоминания</b> — текстом и AI-голосом по имени",
                 'en' => "🤖 <b>I’m Dori Vaqti!</b> Here’s how I help:\n\n"
-                    . "• <b>💊 Add medicine</b> — pick days, times & course\n"
-                    . "• <b>🎙 Voice or text</b> — say/type: <i>“Tuesday Aspirin morning at 9 for 14 days”</i>\n"
-                    . "• <b>📋 My schedule</b> — view, edit, pause or restock (+10)\n"
-                    . "• <b>🔔 Smart reminders</b> — text + AI voice calling you by name\n"
-                    . "• <b>⚙️ Settings</b> — language (UZ/RU/EN), voice gender, quiet hours & caregiver",
+                    . "• <b>💊 Add medicine</b> — day categories, 24h (:30) picker, 2×/3× presets & custom course\n"
+                    . "• <b>🎙 Voice or text</b> — speak a recipe, <i>“I have flu”</i>, or <i>“clear chat”</i>\n"
+                    . "• <b>📋 My schedule</b> — view, edit days/times/course, restock (+10)\n"
+                    . "• <b>🩺 Symptom guide</b> — common OTC info for flu, headache, allergy, etc.\n"
+                    . "• <b>🔔 Smart reminders</b> — text + AI voice calling you by name",
                 default => "🤖 <b>Men — Dori Vaqti botman!</b> Sizga shunday yordam beraman:\n\n"
-                    . "• <b>💊 Dori qo‘shish</b> — kun, soat va necha kun ichishni tanlash\n"
-                    . "• <b>🎙 Ovoz yoki yozma</b> — masalan: <i>«Seshanba Kardiomagnil ertalab 9 da 14 kun»</i>\n"
-                    . "• <b>📋 Jadvalim</b> — ko‘rish, tahrirlash, to‘xtatish va qoldiq qo‘shish (+10)\n"
-                    . "• <b>🔔 AI ovozli eslatma</b> — vaqti kelganda ismingizni aytib eslatish\n"
-                    . "• <b>⚙️ Sozlamalar</b> — til (UZ/RU/EN), erkak/ayol ovozi, jim soatlar va yaqin inson",
+                    . "• <b>💊 Dori qo‘shish</b> — kun kategoriyalari, 24 soatlik (+yarim soat), 2×/3× mahal va istalgan kurs (2,3,5,7… yoki muntazam)\n"
+                    . "• <b>🎙 Ovoz yoki yozma</b> — retsept ayting, <i>«Men gripp bo‘lib qoldim»</i> deng yoki <i>«Chatni tozala»</i> deng\n"
+                    . "• <b>📋 Jadvalim</b> — ko‘rish, kun/vaqt/kursni tahrirlash va qoldiq (+10)\n"
+                    . "• <b>🩺 Kasalliklar bo‘yicha ma’lumot</b> — gripp, bosh og‘rig‘i, yo‘tal, allergiya va boshqa 25+ holatlar\n"
+                    . "• <b>🔔 AI ovozli eslatma</b> — vaqti kelganda ismingizni aytib eslatish",
             };
         }
 
-        // 7) Optional LLM reply if GEMINI_API_KEY / OPENAI_API_KEY is configured in .env
-        $llmReply = self::tryLlmReply($clean, $name, $lang);
+        // 8) Optional LLM reply if GEMINI_API_KEY is configured in .env
+        $llmReply = self::tryLlmReply($clean, $name, $lang, false);
         if ($llmReply !== null) {
             return $llmReply;
         }
 
-        // 8) Polite, helpful fallback (never leaves the user stuck!)
+        // 9) Polite, helpful fallback
         return match ($lang) {
             'ru' => "Я понял вас, <b>{$name}</b>! 😊\n\n"
                 . "Вы можете:\n"
-                . "• Написать лекарство прямо сюда (например: <i>«Аспирин каждый день утром в 9 на 14 дней»</i>)\n"
-                . "• Отправить 🎙 <b>голосовое сообщение</b>\n"
-                . "• Или задать вопрос (например: <i>«Кто тебя создал?»</i>, <i>«Что ты умеешь?»</i>)",
+                . "• Написать лекарство (например: <i>«Аспирин каждый день утром в 9 на 14 дней»</i>)\n"
+                . "• Описать симптом (например: <i>«у меня грипп»</i>, <i>«болит голова»</i>)\n"
+                . "• Отправить 🎙 <b>голосовое сообщение</b> или сказать <i>«очисти чат»</i>",
             'en' => "Got it, <b>{$name}</b>! 😊\n\n"
                 . "You can:\n"
-                . "• Type a medicine right here (e.g. <i>“Aspirin daily at 9 for 14 days”</i>)\n"
-                . "• Send a 🎙 <b>voice message</b>\n"
-                . "• Or ask a question (e.g. <i>“Who created you?”</i>, <i>“What can you do?”</i>)",
+                . "• Type a medicine (e.g. <i>“Aspirin daily at 9 for 14 days”</i>)\n"
+                . "• Describe a symptom (e.g. <i>“I have the flu”</i>, <i>“headache”</i>)\n"
+                . "• Send a 🎙 <b>voice message</b> or say <i>“clear chat”</i>",
             default => "Tushundim, <b>{$name}</b>! 😊\n\n"
-                . "Menga bemalol yozishingiz mumkin:\n"
-                . "• Dori jadvalini yozing: <i>«Kardiomagnil har kuni ertalab 9 da 14 kun»</i>\n"
-                . "• Yoki 🎙 <b>ovozli xabar</b> yuboring\n"
-                . "• Yoki savol bering: <i>«Seni kim yaratgan?»</i>, <i>«Nima qila olasan?»</i>",
+                . "Menga bemalol yozishingiz yoki ovoz bilan aytishingiz mumkin:\n"
+                . "• Dori jadvali: <i>«Kardiomagnil har kuni ertalab 9 da 14 kun»</i>\n"
+                . "• Kasallik/alomat: <i>«Men gripp bo‘lib qoldim»</i>, <i>«Boshim og‘riyapti»</i>\n"
+                . "• Yoki hammasini tozalash: <i>«Chatni tozala»</i>",
         };
+    }
+
+    /**
+     * Detects 28+ common illnesses & symptoms (UZ/RU/EN + typos like "girep", "shomolladim", "yotal")
+     * and returns safe general OTC options + care tips + doctor/103 disclaimer.
+     * Checked BEFORE recipe parsing so "men girep bolib qoldim" is never saved as a medicine name.
+     */
+    public static function matchSymptomAdvice(string $text, string $lang = 'uz'): ?string
+    {
+        $lower = mb_strtolower(trim($text), 'UTF-8');
+        $lower = str_replace(['‘', '’', 'ʻ', 'ʼ', '`'], "'", $lower);
+        if ($lower === '') {
+            return null;
+        }
+
+        // Skip if the user is clearly entering a scheduled medication (e.g. "Paratsetamol 09:00 har kuni 7 kun")
+        $looksLikeRecipe = preg_match('/\b\d{1,2}[:.]\d{2}\b|\b(?:dush|sesh|chorsh|paysh|juma|shanba|yaksh|har\s+kuni|toq\s+kun|juft\s+kun|dam\s+olish|ertalab\s+\d|kechqurun\s+\d|soat\s+\d|tabletka|dona|понед|вторн|сред|четв|пятн|субб|воскр|каждый\s+день|daily)\b/ui', $lower) === 1;
+        if ($looksLikeRecipe) {
+            return null;
+        }
+
+        $catalog = self::symptomCatalog();
+        foreach ($catalog as $entry) {
+            if (!self::matchesAny($lower, $entry['keywords'])) {
+                continue;
+            }
+            $loc = $entry[$lang] ?? $entry['uz'];
+            $urgent = !empty($entry['urgent']);
+            $lines = [
+                $loc['title'],
+                '',
+            ];
+            if ($urgent) {
+                $lines[] = $loc['urgent_note'];
+            } else {
+                $medHeader = match ($lang) {
+                    'ru' => '💊 <b>Часто применяемые безрецептурные средства:</b>',
+                    'en' => '💊 <b>Commonly used OTC options:</b>',
+                    default => '💊 <b>Ko‘p qo‘llaniladigan umumiy dorilar:</b>',
+                };
+                $careHeader = match ($lang) {
+                    'ru' => '🏠 <b>Полезные меры дома:</b>',
+                    'en' => '🏠 <b>Helpful home care:</b>',
+                    default => '🏠 <b>Uyda foydali maslahatlar:</b>',
+                };
+                $lines[] = $medHeader;
+                foreach ($loc['meds'] as $m) {
+                    $lines[] = '• ' . $m;
+                }
+                $lines[] = '';
+                $lines[] = $careHeader;
+                foreach ($loc['care'] as $c) {
+                    $lines[] = '• ' . $c;
+                }
+            }
+            $lines[] = self::disclaimer($lang);
+            $lines[] = match ($lang) {
+                'ru' => '💡 <i>Когда врач выпишет рецепт — просто напишите или скажите название лекарства, я напомню вовремя!</i>',
+                'en' => '💡 <i>Once your doctor prescribes a medicine, send it here and I’ll remind you on time!</i>',
+                default => '💡 <i>Shifokor yozib bergan dorini nomini yozing yoki ovoz bilan ayting — o‘z vaqtida eslatib turaman!</i>',
+            };
+            return implode("\n", $lines);
+        }
+
+        return null;
+    }
+
+    private static function disclaimer(string $lang): string
+    {
+        return match ($lang) {
+            'ru' => "\n\n⚠️ <i>Это общая информация, а не назначение врача. Дозу и противопоказания уточняйте у врача или фармацевта. В тяжёлых случаях звоните <b>103</b>!</i>",
+            'en' => "\n\n⚠️ <i>General info only, not a prescription. Confirm dosage and safety with a doctor or pharmacist. Call <b>103</b> for emergencies!</i>",
+            default => "\n\n⚠️ <i>Bu umumiy ma’lumot, shifokor retsepti emas. Doza va qarshi ko‘rsatmalarni shifokor yoki dorixonachi bilan tasdiqlang. Og‘ir holatda <b>103</b> ga qo‘ng‘iroq qiling!</i>",
+        };
+    }
+
+    /**
+     * 28 common illness & symptom categories covering everyday pharmacy questions (UZ/RU/EN).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private static function symptomCatalog(): array
+    {
+        return [
+            // URGENT / HIGH-RISK FIRST (never suggest self-medication!)
+            [
+                'urgent' => true,
+                'keywords' => [
+                    'yuragim og', 'yurak og', 'kokrak og', "ko'krak og", 'yurak sanch', 'yurak tez ur', 'aritmiya', 'infarkt', 'insult',
+                    'болит сердце', 'боль в груди', 'инфаркт', 'инсульт', 'сердцебиение',
+                    'chest pain', 'heart attack', 'stroke', 'heart pain',
+                ],
+                'uz' => [
+                    'title' => '🚑 <b>Yurak / ko‘krak sohasida og‘riq — SHOSHILINCH!</b>',
+                    'urgent_note' => "Bu jiddiy alomat bo‘lishi mumkin — o‘zicha dori ichmang!\n\n• Darhol <b>103</b> tez yordamga qo‘ng‘iroq qiling.\n• Tinch o‘tiring yoki yarim yotgan holatga keling, qisuvchi kiyimlarni bo‘shating.\n• Xonaga toza havo kiriting va yolg‘iz qolmang.",
+                ],
+                'ru' => [
+                    'title' => '🚑 <b>Боль в сердце / груди — СРОЧНО!</b>',
+                    'urgent_note' => "Не занимайтесь самолечением!\n\n• Немедленно звоните <b>103</b>.\n• Сядьте или полулягте, расстегните тесную одежду, откройте окно.",
+                ],
+                'en' => [
+                    'title' => '🚑 <b>Heart / Chest Pain — URGENT!</b>',
+                    'urgent_note' => "Do not self-medicate!\n\n• Call <b>103</b> immediately.\n• Sit or lie semi-upright, loosen tight clothing, and get fresh air.",
+                ],
+            ],
+            [
+                'urgent' => true,
+                'keywords' => [
+                    'nafas ololma', 'nafas qis', "bo'g'ilib", 'bogilib', 'astma', 'xirillab',
+                    'задыхаюсь', 'не хватает воздуха', 'одышка', 'астма', 'удушье',
+                    'can\'t breathe', 'shortness of breath', 'asthma', 'choking',
+                ],
+                'uz' => [
+                    'title' => '🚑 <b>Nafas qisilishi / astma xuruji</b>',
+                    'urgent_note' => "• Og‘ir nafas qisilishi bo‘lsa, darhol <b>103</b> ga qo‘ng‘iroq qiling.\n• Shifokor buyurgan ingalyatoringiz bo‘lsa, o‘sha ko‘rsatma bo‘yicha foydalaning.\n• O‘tirgan holatda oldinga sal engashib, xonani shamollating.",
+                ],
+                'ru' => [
+                    'title' => '🚑 <b>Одышка / приступ астмы</b>',
+                    'urgent_note' => "• При сильной одышке немедленно звоните <b>103</b>.\n• Используйте назначенный врачом ингалятор. Сядьте ровно и обеспечьте свежий воздух.",
+                ],
+                'en' => [
+                    'title' => '🚑 <b>Shortness of breath / Asthma</b>',
+                    'urgent_note' => "• Call <b>103</b> immediately if breathing is difficult.\n• Use only your doctor-prescribed inhaler and sit upright with fresh air.",
+                ],
+            ],
+            [
+                'urgent' => true,
+                'keywords' => [
+                    'homilador', 'emizikli', 'chaqaloq isit', 'bolam isit', 'yosh bola',
+                    'беременн', 'грудное вскармливание', 'температура у ребенка', 'грудничок',
+                    'pregnant', 'pregnancy', 'breastfeeding', 'baby fever',
+                ],
+                'uz' => [
+                    'title' => '🤰👶 <b>Homiladorlik / emizikli ona / kichik bola</b>',
+                    'urgent_note' => "Bu holatlarda ko‘p dorilar mumkin emas — o‘zicha dori tanlamang!\n\n• Darhol shifokor (pediatr yoki ginekolog) bilan bog‘laning.\n• Chaqaloqda 38°C+ isitma yoki behollik bo‘lsa, <b>103</b> ga qo‘ng‘iroq qiling.",
+                ],
+                'ru' => [
+                    'title' => '🤰👶 <b>Беременность / кормление / маленький ребёнок</b>',
+                    'urgent_note' => "Не выбирайте лекарства самостоятельно — многие препараты противопоказаны!\n\n• Обратитесь к врачу (педиатру/гинекологу), при высокой температуре у младенца звоните <b>103</b>.",
+                ],
+                'en' => [
+                    'title' => '🤰👶 <b>Pregnancy / Breastfeeding / Baby</b>',
+                    'urgent_note' => "Do not self-medicate — many medicines are unsafe.\n\n• Consult your doctor/pediatrician immediately (call <b>103</b> for high fever in infants).",
+                ],
+            ],
+
+            // 1) Gripp / Shamollash / ORVI
+            [
+                'keywords' => [
+                    'gripp', 'girep', 'gireb', 'grip', 'grepp', 'orvi', 'shamolladim', 'shomolladim', 'shamollash', 'sovuq otdi', 'tumov', 'aksincha',
+                    'грипп', 'орви', 'простуд', 'простудил', 'насморк', 'гриип',
+                    'flu', 'cold', 'influenza', 'runny nose',
+                ],
+                'uz' => [
+                    'title' => '🤧 <b>Gripp / Shamollash (ORVI)</b>',
+                    'meds' => [
+                        '<b>Paratsetamol</b> yoki <b>Ibuprofen</b> — isitma va tana og‘rig‘ida',
+                        '<b>Teraflu / Koldreks / Ferveks</b> — kompleks simptomlarni yengillashtirish (birga Paratsetamol ichmang!)',
+                        '<b>Akva Maris / tuzli eritma</b> — burunni yuvish uchun',
+                        '<b>Ksilen / Otrivin / Nazivin</b> — burun bitsa (3–5 kundan ortiq emas!)',
+                        '<b>Vitamin C / Sink</b> — tiklanishni qo‘llab-quvvatlash',
+                    ],
+                    'care' => [
+                        'Ko‘proq iliq suyuqlik (choy, limon, asal, sho‘rva) iching',
+                        'Yaxshi dam oling va xonani tez-tez shamollating',
+                        'Isitma 39°C+ bo‘lsa yoki 3 kundan ortiq tushmasa — shifokorga boring',
+                    ],
+                ],
+                'ru' => [
+                    'title' => '🤧 <b>Грипп / Простуда (ОРВИ)</b>',
+                    'meds' => [
+                        '<b>Парацетамол</b> или <b>Ибупрофен</b> — от температуры и ломоты',
+                        '<b>Терафлю / Колдрекс / Фервекс</b> — комплексные (не сочетать с парацетамолом!)',
+                        '<b>Аква Марис / физраствор</b> — промывание носа',
+                        '<b>Отривин / Називин</b> — при заложенности (не более 3–5 дней!)',
+                        '<b>Витамин C / Цинк</b> — поддержка восстановления',
+                    ],
+                    'care' => [
+                        'Пейте больше тёплой жидкости и отдыхайте',
+                        'Проветривайте комнату; если температура держится >3 дней — к врачу',
+                    ],
+                ],
+                'en' => [
+                    'title' => '🤧 <b>Flu / Common Cold</b>',
+                    'meds' => [
+                        '<b>Paracetamol</b> or <b>Ibuprofen</b> — for fever & body aches',
+                        '<b>Theraflu / Coldrex</b> — symptom relief (avoid doubling paracetamol!)',
+                        '<b>Saline nasal spray</b> — gentle nasal rinse',
+                        '<b>Vitamin C / Zinc</b> — recovery support',
+                    ],
+                    'care' => ['Rest, drink warm fluids, and ventilate the room', 'See a doctor if fever lasts over 3 days'],
+                ],
+            ],
+
+            // 2) Fever / Isitma
+            [
+                'keywords' => ['isitma', 'harorat', 'temp', 'tempratura', 'qizib ket', 'issiq chiq', 'температура', 'жар', 'лихорадка', 'fever', 'high temp'],
+                'uz' => [
+                    'title' => '🌡 <b>Isitma (yuqori harorat)</b>',
+                    'meds' => [
+                        '<b>Paratsetamol</b> (500 mg kattalar uchun — odatda 38.5°C dan yuqorida)',
+                        '<b>Ibuprofen</b> (oshqozon kasalligi bo‘lmasa)',
+                        '<b>Nimesil</b> (faqat kattalar va shifokor ruxsati bilan)',
+                    ],
+                    'care' => ['Suv va iliq choy ko‘p iching', 'O‘ranib yotmang, yengil kiyim kiying', '39.5°C+ yoki tutqanoq/xushdan ketish — darhol <b>103</b>!'],
+                ],
+                'ru' => [
+                    'title' => '🌡 <b>Температура / Жар</b>',
+                    'meds' => ['<b>Парацетамол</b> (обычно при 38.5°C+)', '<b>Ибупрофен</b> (если нет проблем с желудком)'],
+                    'care' => ['Обильное тёплое питьё, лёгкая одежда', 'При 39.5°C+ или ухудшении — звоните <b>103</b>'],
+                ],
+                'en' => [
+                    'title' => '🌡 <b>Fever</b>',
+                    'meds' => ['<b>Paracetamol</b> (commonly above 38.5°C)', '<b>Ibuprofen</b> (if stomach tolerates it)'],
+                    'care' => ['Hydrate well and rest in light clothing', 'Seek urgent care (<b>103</b>) if 39.5°C+ or worsening'],
+                ],
+            ],
+
+            // 3) Sore throat / Angina
+            [
+                'keywords' => ['tomog', 'tomoq', 'angina', 'yutolma', 'yutganda og', 'горло', 'ангина', 'больно глотать', 'sore throat', 'tonsillitis'],
+                'uz' => [
+                    'title' => '🗣 <b>Tomoq og‘rig‘i / Angina</b>',
+                    'meds' => [
+                        '<b>Strepsils / Septolete / Lizobakt</b> — shimiladigan tabletkalar',
+                        '<b>Geksoral / Tantum Verde / Ingalipt</b> — tomoq spreyi',
+                        '<b>Furatsilin</b> — iliq suvda chayish uchun',
+                        '<b>Ibuprofen</b> yoki <b>Paratsetamol</b> — kuchli og‘riq/isitma bo‘lsa',
+                    ],
+                    'care' => ['Kuniga 3–4 marta iliq tuz-soda yoki romashka bilan chaying', 'Achchiq, juda issiq yoki sovuq ovqatdan saqlaning', 'Yiringli angina bo‘lsa, antibiotikni faqat shifokor buyuradi!'],
+                ],
+                'ru' => [
+                    'title' => '🗣 <b>Боль в горле / Ангина</b>',
+                    'meds' => ['<b>Стрепсилс / Септолете / Лизобакт</b> — рассасывание', '<b>Тантум Верде / Гексорал</b> — спрей', '<b>Фурацилин</b> — полоскание'],
+                    'care' => ['Тёплые полоскания 3–4 раза в день', 'При гнойной ангине антибиотик назначает только врач!'],
+                ],
+                'en' => [
+                    'title' => '🗣 <b>Sore Throat</b>',
+                    'meds' => ['<b>Throat lozenges (Strepsils)</b>', '<b>Antiseptic throat spray</b>', '<b>Paracetamol / Ibuprofen</b> for pain'],
+                    'care' => ['Warm salt-water gargles 3–4× daily', 'See a doctor for white spots or persistent fever'],
+                ],
+            ],
+
+            // 4) Cough / Yo‘tal
+            [
+                'keywords' => ['yotal', "yo'tal", 'yutal', 'balgam', "balg'am", 'quruq yotal', 'кашель', 'мокрота', 'сухой кашель', 'cough'],
+                'uz' => [
+                    'title' => '😮‍💨 <b>Yo‘tal</b>',
+                    'meds' => [
+                        '<b>Balg‘amli (nam) yo‘talda:</b> <b>Ambroksol / Lazolvan / Bromgeksin / ACC (Atsetilsistein)</b>',
+                        '<b>Quruq yo‘talda:</b> <b>Sinekod / Libeksin / Herbion</b> (yo‘talni yumshatadi — balg‘am bo‘lsa ichmang!)',
+                        '<b>O‘simlik siroplari:</b> <b>Doktor Mom / Prospan / Pertussin</b>',
+                    ],
+                    'care' => ['Iliq suyuqlik ko‘p iching va xona havosini namlang', 'Yo‘tal 1 haftadan uzoq davom etsa yoki qon aralashsa — shifokorga boring'],
+                ],
+                'ru' => [
+                    'title' => '😮‍💨 <b>Кашель</b>',
+                    'meds' => ['<b>Влажный кашель:</b> Амброксол / Лазолван / АЦЦ', '<b>Сухой кашель:</b> Синекод / Либексин / Гербион', '<b>Травяные сиропы:</b> Доктор Мом / Проспан'],
+                    'care' => ['Тёплое питьё и увлажнение воздуха', 'Если кашель длится >7 дней — к врачу'],
+                ],
+                'en' => [
+                    'title' => '😮‍💨 <b>Cough</b>',
+                    'meds' => ['<b>Wet cough:</b> Ambroxol / Acetylcysteine (mucolytics)', '<b>Dry cough:</b> soothing syrup / honey'],
+                    'care' => ['Stay hydrated and humidify room air', 'See a doctor if lasting >7 days'],
+                ],
+            ],
+
+            // 5) Headache / Migraine
+            [
+                'keywords' => ['boshim og', 'bosh og', 'boshogri', 'migren', 'miya og', 'болит голова', 'головная боль', 'мигрень', 'headache', 'migraine'],
+                'uz' => [
+                    'title' => '🤕 <b>Bosh og‘rig‘i / Migren</b>',
+                    'meds' => [
+                        '<b>Paratsetamol</b> yoki <b>Ibuprofen / Nurofen</b>',
+                        '<b>Tsitramon</b> (agar qon bosimingiz past yoki normal bo‘lsa)',
+                        '<b>Spazmalgon</b> — spazm/siqilish og‘rig‘ida',
+                        '<b>Sumatriptan</b> — faqat shifokor tasdiqlagan migrenda',
+                    ],
+                    'care' => ['Bir stakan suv iching, qorong‘i va tinch xonada dam oling', 'Qon bosimingizni o‘lchab ko‘ring', 'To‘satdan juda kuchli og‘riq, ko‘rish xiralashishi yoki nutq buzilishi — darhol <b>103</b>!'],
+                ],
+                'ru' => [
+                    'title' => '🤕 <b>Головная боль / Мигрень</b>',
+                    'meds' => ['<b>Парацетамол</b> или <b>Ибупрофен / Нурофен</b>', '<b>Цитрамон</b> (при нормальном/низком давлении)', '<b>Спазмалгон</b>'],
+                    'care' => ['Выпейте воды, отдохните в тишине и измерьте давление', 'Внезапная сильнейшая боль — <b>103</b>!'],
+                ],
+                'en' => [
+                    'title' => '🤕 <b>Headache / Migraine</b>',
+                    'meds' => ['<b>Paracetamol</b> or <b>Ibuprofen</b>'],
+                    'care' => ['Drink water, rest in a quiet dark room, check blood pressure', 'Sudden severe headache — call <b>103</b>'],
+                ],
+            ],
+
+            // 6) Allergy
+            [
+                'keywords' => ['allergiya', 'alergiya', 'qichish', 'toshma', 'eshakemi', 'chayon', 'ari chaq', 'аллергия', 'сыпь', 'зуд', 'крапивница', 'allergy', 'rash', 'itch'],
+                'uz' => [
+                    'title' => '🌿 <b>Allergiya / Teri qichishishi</b>',
+                    'meds' => [
+                        '<b>Setirizin (Zirtek) / Loratadin / Feksofenadin / Erius</b> — uyqu chaqirmaydigan antigistamin',
+                        '<b>Suprastin / Diazolin</b> — kuchli qichishishda (uyqu keltirishi mumkin!)',
+                        '<b>Fenistil gel</b> — hasharot chaqishi / yengil teri qichishishida',
+                    ],
+                    'care' => ['Allergen manbasidan (chang, ovqat, hayvon) uzoqlashing', 'Yuz, lab, til yoki tomoq shishib ketsa / nafas qisilsa — DARHOL <b>103</b>!'],
+                ],
+                'ru' => [
+                    'title' => '🌿 <b>Аллергия / Зуд / Сыпь</b>',
+                    'meds' => ['<b>Цетиризин (Зиртек) / Лоратадин / Эриус</b>', '<b>Супрастин / Диазолин</b> (вызывает сонливость)', '<b>Фенистил гель</b> — местно'],
+                    'care' => ['Уберите контакт с аллергеном', 'Отёк лица/горла или одышка — СРОЧНО <b>103</b>!'],
+                ],
+                'en' => [
+                    'title' => '🌿 <b>Allergy / Rash / Itching</b>',
+                    'meds' => ['<b>Cetirizine / Loratadine / Fexofenadine</b>', '<b>Hydrocortisone / soothing gel</b> (minor skin itch)'],
+                    'care' => ['Avoid the trigger', 'Swelling of face/throat or breathing trouble — call <b>103</b>!'],
+                ],
+            ],
+
+            // 7) Stomach ache / Gastritis / Heartburn
+            [
+                'keywords' => ['oshqozon', 'gastrit', 'jigildon', "jig'ildon", 'kislota', 'qorin og', 'qornim og', 'meda og', 'желудок', 'гастрит', 'изжога', 'болит живот', 'stomach', 'heartburn', 'gastritis'],
+                'uz' => [
+                    'title' => '🔥 <b>Oshqozon og‘rig‘i / Gastrit / Jig‘ildon qaynashi</b>',
+                    'meds' => [
+                        '<b>Almagel / Maaloks / Rennie / Gaviscon</b> — jig‘ildon va achishishda',
+                        '<b>Omeprazol / Nolpaza / Emanera</b> — kislotani kamaytirish uchun',
+                        '<b>No-Shpa (Drotaverin)</b> — spazm/siqilish og‘rig‘ida',
+                        '<b>Mezim / Kreon / Festal</b> — og‘irlik va hazm qiynalganda',
+                    ],
+                    'care' => ['Yog‘li, achchiq, gazli va qahvadan vaqtincha voz keching', 'Qora/qonli axlat, kuchli chidab bo‘lmas og‘riq — darhol <b>103</b>!'],
+                ],
+                'ru' => [
+                    'title' => '🔥 <b>Боль в желудке / Изжога / Гастрит</b>',
+                    'meds' => ['<b>Альмагель / Маалокс / Ренни / Гевискон</b>', '<b>Омепразол / Нольпаза</b>', '<b>Но-Шпа</b> (спазмы)', '<b>Мезим / Креон</b> (тяжесть)'],
+                    'care' => ['Исключите жирное, острое и газировку', 'Резкая боль или кровь — <b>103</b>!'],
+                ],
+                'en' => [
+                    'title' => '🔥 <b>Stomach Ache / Heartburn</b>',
+                    'meds' => ['<b>Antacids (Maalox / Gaviscon / Rennie)</b>', '<b>Omeprazole</b>', '<b>Digestive enzymes</b>'],
+                    'care' => ['Avoid spicy/fatty food & caffeine', 'Severe pain or bleeding — call <b>103</b>'],
+                ],
+            ],
+
+            // 8) Diarrhea / Food poisoning
+            [
+                'keywords' => ['diareya', 'ich ket', 'ichim ket', 'zaharlan', 'ovqatdan zahar', 'понос', 'диарея', 'отравление', 'diarrhea', 'food poisoning'],
+                'uz' => [
+                    'title' => '💧 <b>Ich ketish (Diareya) / Yengil zaharlanish</b>',
+                    'meds' => [
+                        '<b>Regidron / ORS</b> — ENG MUHIM (suvsizlanishni to‘xtatadi!)',
+                        '<b>Smekta / Faollashtirilgan ko‘mir / Enterosgel / Polisorb</b> — toksinlarni yutadi',
+                        '<b>Lineks / Enterol / Bifiform</b> — ichak florasini tiklash',
+                        '<b>Loperamid</b> — faqat isitma va qon bo‘lmasa',
+                    ],
+                    'care' => ['Oz-ozdan, tez-tez suyuqlik iching', 'Sut, meva, yog‘li taomlardan saqlaning', 'Qon aralashsa, yuqori isitma yoki suvsizlanish — shifokor/<b>103</b>!'],
+                ],
+                'ru' => [
+                    'title' => '💧 <b>Диарея / Лёгкое отравление</b>',
+                    'meds' => ['<b>Регидрон</b> — главное (против обезвоживания!)', '<b>Смекта / Энтеросгель / Полисорб / Уголь</b>', '<b>Энтерол / Линекс</b>'],
+                    'care' => ['Пейте раствор часто и маленькими глотками', 'Кровь или высокая температура — <b>103</b>!'],
+                ],
+                'en' => [
+                    'title' => '💧 <b>Diarrhea / Mild Food Poisoning</b>',
+                    'meds' => ['<b>Oral Rehydration Salts (ORS / Regidron)</b> — most important', '<b>Smecta / Activated charcoal</b>', '<b>Probiotics</b>'],
+                    'care' => ['Sip fluids frequently', 'Seek care for blood, high fever, or dehydration'],
+                ],
+            ],
+
+            // 9) Constipation / Ich qotishi
+            [
+                'keywords' => ['ich qot', 'ichim qot', 'qabziyat', 'запор', 'constipation'],
+                'uz' => [
+                    'title' => '🌿 <b>Ich qotishi (Qabziyat)</b>',
+                    'meds' => ['<b>Dyufalak (Laktuloza)</b> — yumshoq va xavfsiz', '<b>Glitserin shamchalari</b> — tez yengillashtirish', '<b>Guttalaks / Mikrolaks</b> — vaqtinchalik yordam'],
+                    'care' => ['Kuniga 1.5–2 litr suv, ko‘proq sabzavot va olma/olxo‘ri', 'Ko‘proq piyoda yuring'],
+                ],
+                'ru' => [
+                    'title' => '🌿 <b>Запор</b>',
+                    'meds' => ['<b>Дюфалак (Лактулоза)</b>', '<b>Глицериновые свечи</b>', '<b>Микролакс</b>'],
+                    'care' => ['Больше воды (1.5–2 л/день), клетчатки и движения'],
+                ],
+                'en' => [
+                    'title' => '🌿 <b>Constipation</b>',
+                    'meds' => ['<b>Lactulose (Duphalac)</b>', '<b>Glycerin suppositories</b>'],
+                    'care' => ['Drink plenty of water, eat fiber, walk daily'],
+                ],
+            ],
+
+            // 10) Nausea / Vomiting
+            [
+                'keywords' => ['kongil ayni', "ko'ngil ayni", 'qusyap', 'qusdim', 'qusiq', 'тошнота', 'рвота', 'тошнит', 'nausea', 'vomit'],
+                'uz' => [
+                    'title' => '🤢 <b>Ko‘ngil aynishi / Qusish</b>',
+                    'meds' => ['<b>Regidron</b> — suyuqlikni tiklash', '<b>Motilium (Domperidon)</b> yoki <b>Tserukal</b> (shifokor maslahati bilan)', '<b>Enterosgel / Smekta</b> — zaharlanish gumoni bo‘lsa'],
+                    'care' => ['Oz-ozdan sovuq suv/choy ho‘plang', 'To‘xtovsiz qusish yoki qon aralashsa — darhol <b>103</b>!'],
+                ],
+                'ru' => [
+                    'title' => '🤢 <b>Тошнота / Рвота</b>',
+                    'meds' => ['<b>Регидрон</b>', '<b>Энтеросгель / Смекта</b>', '<b>Мотилиум</b> (по совету врача)'],
+                    'care' => ['Пейте маленькими глотками; при неукротимой рвоте — <b>103</b>!'],
+                ],
+                'en' => [
+                    'title' => '🤢 <b>Nausea / Vomiting</b>',
+                    'meds' => ['<b>ORS / Regidron</b> for hydration', '<b>Smecta</b> if mild upset stomach'],
+                    'care' => ['Sip fluids slowly; seek care if persistent or bloody'],
+                ],
+            ],
+
+            // 11) Toothache
+            [
+                'keywords' => ['tishim og', 'tish og', 'milk og', 'болит зуб', 'зубная боль', 'toothache', 'tooth pain'],
+                'uz' => [
+                    'title' => '🦷 <b>Tish og‘rig‘i</b>',
+                    'meds' => ['<b>Ibuprofen / Nurofen</b> — og‘riq va yallig‘lanishga', '<b>Ketanov / Ketorol</b> — kuchli og‘riqda (faqat vaqtinchalik!)', '<b>Nimesil</b> — qisqa muddatga'],
+                    'care' => ['Iliq tuz-soda eritmasi bilan chaying', 'Og‘riq qoldiruvchi faqat vaqtincha — albatta stomatologga boring!'],
+                ],
+                'ru' => [
+                    'title' => '🦷 <b>Зубная боль</b>',
+                    'meds' => ['<b>Ибупрофен / Нурофен</b>', '<b>Кеторол / Нимесил</b> (временно!)'],
+                    'care' => ['Полоскание тёплой солёной водой и визит к стоматологу'],
+                ],
+                'en' => [
+                    'title' => '🦷 <b>Toothache</b>',
+                    'meds' => ['<b>Ibuprofen</b> or <b>Paracetamol</b> (temporary relief)'],
+                    'care' => ['Warm salt-water rinse and see a dentist promptly'],
+                ],
+            ],
+
+            // 12) Back / Joint / Muscle pain
+            [
+                'keywords' => ['belim og', 'bel og', 'bogim', "bo'g'im", 'tizza og', 'mushak og', 'boyin og', "bo'yin og", 'болит спина', 'поясница', 'сустав', 'мышц', 'back pain', 'joint pain', 'muscle pain'],
+                'uz' => [
+                    'title' => '🦴 <b>Bel / Bo‘g‘im / Mushak og‘rig‘i</b>',
+                    'meds' => [
+                        '<b>Surtma / gellar:</b> <b>Diklofenak gel / Voltaren / Fastum gel / Dolgit / Nise gel</b>',
+                        '<b>Og‘riq qoldiruvchi:</b> <b>Ibuprofen / Movalis / Diklofenak / Nimesil</b> (ovqatdan keyin!)',
+                    ],
+                    'care' => ['Og‘ir ko‘tarmang, issiq saqlang', 'Oyoq uvishib qolsa yoki siydik tutilsa — darhol shifokorga murojaat qiling!'],
+                ],
+                'ru' => [
+                    'title' => '🦴 <b>Боль в спине / суставах / мышцах</b>',
+                    'meds' => ['<b>Гели:</b> Вольтарен / Диклофенак / Фастум / Найз гель', '<b>Внутрь:</b> Ибупрофен / Нимесил (после еды)'],
+                    'care' => ['Избегайте нагрузок; при онемении ног — срочно к врачу'],
+                ],
+                'en' => [
+                    'title' => '🦴 <b>Back / Joint / Muscle Pain</b>',
+                    'meds' => ['<b>Topical gels:</b> Diclofenac / Voltaren / Ibuprofen gel', '<b>Oral:</b> Ibuprofen (with food)'],
+                    'care' => ['Rest, gentle heat/ice; see a doctor for numbness or weakness'],
+                ],
+            ],
+
+            // 13) Blood pressure (high / low)
+            [
+                'keywords' => ['qon bosim', 'bosimim osh', 'davleniya', 'davlenya', 'gipertoniya', 'bosimim tush', 'давление', 'гипертония', 'pressure', 'hypertension'],
+                'uz' => [
+                    'title' => '❤️‍🩹 <b>Qon bosimi (oshishi / tushishi)</b>',
+                    'meds' => [
+                        'Qon bosimi dorilari (<b>Kapoten, Kaptopril, Amlodipin, Enap, Lozap, Bisoprolol</b> va b.) <b>faqat shifokor tayinloviga ko‘ra</b> ichiladi — o‘zicha almashtirmang!',
+                        'Agar sizga shifokor favqulodda holat uchun dori yozgan bo‘lsa, faqat o‘shani iching.',
+                    ],
+                    'care' => ['Tinch o‘tirib 5–10 daqiqadan keyin qayta o‘lchang', 'Bosim <b>180/110+</b> bo‘lsa yoki bosh aylanish/ko‘krak og‘rig‘i/nutq buzilishi bo‘lsa — DARHOL <b>103</b>!'],
+                ],
+                'ru' => [
+                    'title' => '❤️‍🩹 <b>Артериальное давление</b>',
+                    'meds' => ['Препараты от давления принимаются <b>только по назначению врача</b> — не меняйте дозу самостоятельно!'],
+                    'care' => ['Отдохните 5–10 мин и перемерьте. При <b>180/110+</b> или боли в груди — СРОЧНО <b>103</b>!'],
+                ],
+                'en' => [
+                    'title' => '❤️‍🩹 <b>Blood Pressure</b>',
+                    'meds' => ['Take blood pressure medicines <b>only as prescribed by your doctor</b>.'],
+                    'care' => ['Rest 5–10 min and re-check. If <b>180/110+</b> or with chest pain/dizziness — call <b>103</b>!'],
+                ],
+            ],
+
+            // 14) Insomnia / Stress / Anxiety
+            [
+                'keywords' => ['uyqusiz', 'uxlolma', 'asabiy', 'stress', 'xavotir', 'tinchlan', 'бессонница', 'стресс', 'нервы', 'тревога', 'insomnia', 'stress', 'anxiety'],
+                'uz' => [
+                    'title' => '😴 <b>Uyqusizlik / Stress / Asabiylashish</b>',
+                    'meds' => [
+                        '<b>Valeriana / Pustirnik / Persen / Novopassit / Afobazol</b> — yengil tinchlantiruvchi',
+                        '<b>Melatonin</b> — uyqu rejimini tiklash uchun',
+                        '<b>Magniy B6</b> — asab va charchoqni qo‘llab-quvvatlash',
+                    ],
+                    'care' => ['Yotishdan 1 soat oldin telefonni qo‘ying va qahva ichmang', 'Bir xil vaqtda uxlashga yoting', 'Doimiy stress yoki tushkunlik bo‘lsa — shifokor/psixologga murojaat qiling'],
+                ],
+                'ru' => [
+                    'title' => '😴 <b>Бессонница / Стресс</b>',
+                    'meds' => ['<b>Валериана / Пустырник / Персен / Ново-Пассит</b>', '<b>Мелатонин</b> (режим сна)', '<b>Магний B6</b>'],
+                    'care' => ['Меньше экранов и кофеина перед сном, прохладная комната'],
+                ],
+                'en' => [
+                    'title' => '😴 <b>Insomnia / Stress</b>',
+                    'meds' => ['<b>Melatonin</b> (sleep cycle)', '<b>Valerian / Magnesium B6</b>'],
+                    'care' => ['Limit screens and caffeine before bed, keep a steady schedule'],
+                ],
+            ],
+
+            // 15) Eye irritation / Dry eyes / Conjunctivitis
+            [
+                'keywords' => ['kozim qiz', "ko'zim qiz", 'kozim og', "ko'zim og", 'konyunktivit', 'koz yoshlan', 'глаза красн', 'болят глаза', 'конъюнктивит', 'red eye', 'eye pain', 'pink eye'],
+                'uz' => [
+                    'title' => '👁 <b>Ko‘z qizarishi / Qurishi / Qichishishi</b>',
+                    'meds' => [
+                        '<b>Quruq ko‘zda:</b> <b>Sisteyn / Vizomitin / Sun’iy ko‘z yoshi</b>',
+                        '<b>Yengil allergiyada:</b> <b>Lekrolin / Opatanol</b> (shifokor/dorixonachi bilan)',
+                        '<b>Yiringli konyunktivitda:</b> antibakterial tomchi (<b>Tobreks / Levomitsetin</b>) — faqat shifokor ko‘rigidan keyin!',
+                    ],
+                    'care' => ['Ko‘zingizni qo‘l bilan ishqalamang', 'Ko‘rish xiralashsa yoki kuchli og‘riq bo‘lsa — darhol oftalmologga boring!'],
+                ],
+                'ru' => [
+                    'title' => '👁 <b>Покраснение / сухость глаз</b>',
+                    'meds' => ['<b>Искусственная слеза / Систейн</b>', 'При гнойных выделениях — только после осмотра офтальмолога!'],
+                    'care' => ['Не трите глаза руками; при снижении зрения — срочно к врачу'],
+                ],
+                'en' => [
+                    'title' => '👁 <b>Eye Irritation / Dry Eyes</b>',
+                    'meds' => ['<b>Lubricating eye drops (artificial tears)</b>'],
+                    'care' => ['Do not rub eyes; see a doctor for discharge, severe pain, or vision changes'],
+                ],
+            ],
+
+            // 16) Ear pain / Otitis
+            [
+                'keywords' => ['qulogim og', "qulog'im og", 'quloq og', 'otit', 'болит ухо', 'отит', 'ear pain', 'earache'],
+                'uz' => [
+                    'title' => '👂 <b>Quloq og‘rig‘i</b>',
+                    'meds' => ['<b>Otipaks</b> — og‘riq qoldiruvchi tomchi (faqat parda butun bo‘lsa!)', '<b>Ibuprofen / Paratsetamol</b> — og‘riq/isitma uchun'],
+                    'care' => ['Quloqdan suyuqlik/yiring oqayotgan bo‘lsa — TOMCHI TOMIZMANG, darhol LOR shifokorga boring!'],
+                ],
+                'ru' => [
+                    'title' => '👂 <b>Боль в ухе</b>',
+                    'meds' => ['<b>Отипакс</b> (только если нет выделений!)', '<b>Ибупрофен / Парацетамол</b>'],
+                    'care' => ['При выделениях из уха капли НЕ капать — сразу к ЛОР-врачу!'],
+                ],
+                'en' => [
+                    'title' => '👂 <b>Ear Pain</b>',
+                    'meds' => ['<b>Ibuprofen / Paracetamol</b> for pain'],
+                    'care' => ['Do not put drops if fluid drains from the ear; see a doctor'],
+                ],
+            ],
+
+            // 17) Minor cuts / burns / wounds
+            [
+                'keywords' => ['kuyib qol', 'kuydir', 'kesib ol', 'yara', 'tirnal', 'ожог', 'порез', 'рана', 'burn', 'cut', 'wound'],
+                'uz' => [
+                    'title' => '🩹 <b>Yengil kuyish / Kesilish / Yara</b>',
+                    'meds' => [
+                        '<b>Tozalash uchun:</b> <b>Xlorgeksidin / Perekis vodoroda (3%)</b>',
+                        '<b>Yengil kuyishda:</b> <b>Pantenol sprey / Bepanten</b> (yog‘, tish pastasi SURMANG!)',
+                        '<b>Bitishini tezlatish:</b> <b>Levomekol</b> (iflos/yiringli yaralarda)',
+                    ],
+                    'care' => ['Yengil kuyishni 10–15 daqiqa salqin (muz emas!) suv ostida tuting', 'Katta kuyish, chuqur yara yoki to‘xtamaydigan qon ketish — DARHOL <b>103</b>!'],
+                ],
+                'ru' => [
+                    'title' => '🩹 <b>Лёгкий ожог / Порез / Рана</b>',
+                    'meds' => ['<b>Хлоргексидин</b> (обработка)', '<b>Пантенол / Бепантен</b> (ожог — без масла!)', '<b>Левомеколь</b>'],
+                    'care' => ['При лёгком ожоге — прохладная вода 10–15 мин. Глубокая рана/сильный ожог — <b>103</b>!'],
+                ],
+                'en' => [
+                    'title' => '🩹 <b>Minor Burn / Cut / Wound</b>',
+                    'meds' => ['<b>Antiseptic wash (Chlorhexidine)</b>', '<b>Panthenol</b> for minor burns (no oil/butter!)'],
+                    'care' => ['Cool minor burns under running water 10–15 min; call <b>103</b> for severe burns or heavy bleeding'],
+                ],
+            ],
+
+            // 18) UTI / Cystitis / Kidney
+            [
+                'keywords' => ['sistit', 'siydik', 'buyrak', 'peshob', 'achishib', 'цистит', 'почки', 'мочеиспускание', 'cystitis', 'uti', 'kidney'],
+                'uz' => [
+                    'title' => '💧 <b>Siydik yo‘li yallig‘lanishi (Sistit) / Buyrak og‘rig‘i</b>',
+                    'meds' => ['<b>Kanefron / Urolesan / Fitolizin</b> — o‘simlik asosidagi yordamchi vositalar', '<b>No-Shpa</b> — yengil spazmda'],
+                    'care' => ['Ko‘proq iliq suv iching va sovuqdan saqlaning', 'Sistit va buyrak yallig‘lanishida antibiotikni <b>faqat shifokor</b> tahlildan keyin buyuradi! Isitma/bel og‘rig‘i bo‘lsa tezda shifokorga boring.'],
+                ],
+                'ru' => [
+                    'title' => '💧 <b>Цистит / Боль в почках</b>',
+                    'meds' => ['<b>Канефрон / Уролесан / Фитолизин</b>', 'Антибиотики назначает только врач!'],
+                    'care' => ['Тёплое питьё и обращение к врачу (особенно при температуре или боли в пояснице)'],
+                ],
+                'en' => [
+                    'title' => '💧 <b>UTI / Kidney Discomfort</b>',
+                    'meds' => ['<b>Herbal support (Canephron)</b> — antibiotics require a doctor!'],
+                    'care' => ['Drink plenty of water; see a doctor promptly, especially with fever or back pain'],
+                ],
+            ],
+
+            // 19) Fatigue / Anemia / Vitamins
+            [
+                'keywords' => ['holsiz', 'charchoq', 'anemiya', 'kamqon', 'gemoglobin', 'vitamin yetish', 'avitaminoz', 'bosh aylan', 'слабость', 'усталость', 'анемия', 'гемоглобин', 'авитаминоз', 'fatigue', 'anemia', 'weakness'],
+                'uz' => [
+                    'title' => '⚡ <b>Holsizlik / Charchoq / Vitamin yetishmasligi</b>',
+                    'meds' => [
+                        '<b>Temir (Sorbifer, Ferrum Lek, Tardiferon)</b> — faqat qon tahlilida (gemoglobin/ferritin) yetishmovchilik chiqsa!',
+                        '<b>Vitamin D3 / Magniy B6 / B12</b> — shifokor tavsiyasi bo‘yicha',
+                    ],
+                    'care' => ['Avval umumiy qon tahlili, ferritin va Vitamin D topshiring', 'Yaxshi uyqu, oqsilga boy ovqat va suv ichishga e’tibor bering'],
+                ],
+                'ru' => [
+                    'title' => '⚡ <b>Слабость / Усталость / Анемия</b>',
+                    'meds' => ['<b>Железо</b> — только после анализа крови!', '<b>Витамин D3 / Магний B6 / B12</b>'],
+                    'care' => ['Сдайте общий анализ крови, ферритин и витамин D'],
+                ],
+                'en' => [
+                    'title' => '⚡ <b>Fatigue / Low Energy / Anemia</b>',
+                    'meds' => ['<b>Iron</b> — only after a blood test!', '<b>Vitamin D3 / Magnesium / B12</b>'],
+                    'care' => ['Get a CBC, ferritin, and Vitamin D test first'],
+                ],
+            ],
+
+            // 20) Diabetes note
+            [
+                'keywords' => ['qand kasal', 'diabet', 'saxar', 'qandim osh', 'диабет', 'сахар', 'diabetes', 'blood sugar'],
+                'uz' => [
+                    'title' => '🩸 <b>Qandli diabet / Qand miqdori</b>',
+                    'meds' => ['Qand tushiruvchi dorilar (<b>Metformin, Insulin</b> va b.) <b>qat’iy shifokor nazorati</b> ostida ichiladi!'],
+                    'care' => ['Qand juda tushib ketsa (titroq, ter, hushdan ketish) — tezda shirin suv/konfet bering va <b>103</b> chaqiring', 'Qand juda oshsa (300+/kusish/chanqash) — darhol shifokor/<b>103</b>!'],
+                ],
+                'ru' => [
+                    'title' => '🩸 <b>Сахарный диабет</b>',
+                    'meds' => ['Сахароснижающие препараты и инсулин — строго по схеме врача!'],
+                    'care' => ['При резком падении/подъёме сахара и плохом самочувствии — <b>103</b>!'],
+                ],
+                'en' => [
+                    'title' => '🩸 <b>Diabetes / Blood Sugar</b>',
+                    'meds' => ['Follow your doctor’s prescribed insulin/medication plan strictly.'],
+                    'care' => ['Severe low/high sugar or confusion — call <b>103</b> immediately!'],
+                ],
+            ],
+
+            // 21) Sinusitis / Nasal congestion
+            [
+                'keywords' => ['burun bit', 'burnim bit', 'gaymorit', 'sinusit', 'заложен нос', 'гайморит', 'синусит', 'stuffy nose', 'sinusitis'],
+                'uz' => [
+                    'title' => '👃 <b>Burun bitishi / Gaymorit gumoni</b>',
+                    'meds' => ['<b>Akva Maris / tuzli eritma</b> — yuvish uchun', '<b>Otrivin / Nazivin / Ksilen</b> — faqat 3–5 kun!', '<b>Sinupret</b> — shilliqni suyultirish'],
+                    'care' => ['Peshona/yanoqda og‘riq, isitma va yiringli oqindi 5+ kun davom etsa — LOR shifokorga boring!'],
+                ],
+                'ru' => [
+                    'title' => '👃 <b>Заложенность носа / Гайморит</b>',
+                    'meds' => ['<b>Аква Марис / физраствор</b>', '<b>Отривин / Називин</b> (макс. 3–5 дней!)', '<b>Синупрет</b>'],
+                    'care' => ['Боль в пазухах и температура >5 дней — к ЛОР-врачу!'],
+                ],
+                'en' => [
+                    'title' => '👃 <b>Nasal Congestion / Sinusitis</b>',
+                    'meds' => ['<b>Saline nasal spray</b>', '<b>Decongestant spray</b> (max 3–5 days!)'],
+                    'care' => ['See a doctor if facial pain/fever lasts >5 days'],
+                ],
+            ],
+
+            // 22) Herpes / Cold sores
+            [
+                'keywords' => ['gerpes', 'labga tosh', 'uchuqa', 'uchuq', 'герпес', 'простуда на губе', 'herpes', 'cold sore'],
+                'uz' => [
+                    'title' => '💋 <b>Uchuq (Gerpes)</b>',
+                    'meds' => ['<b>Atsiklovir krem / Zoviraks / Fenistil Pentsivir</b> — birinchi qichishishdayoq surting!'],
+                    'care' => ['Pufakchalarni yormang, alohida sochiq/idish ishlating'],
+                ],
+                'ru' => [
+                    'title' => '💋 <b>Герпес на губе</b>',
+                    'meds' => ['<b>Ацикловир крем / Зовиракс</b> (нанести как можно раньше)'],
+                    'care' => ['Не сдирайте пузырьки, используйте отдельное полотенце'],
+                ],
+                'en' => [
+                    'title' => '💋 <b>Cold Sore (Herpes)</b>',
+                    'meds' => ['<b>Acyclovir cream (Zovirax)</b> applied early'],
+                    'care' => ['Avoid touching/popping and sharing utensils'],
+                ],
+            ],
+
+            // 23) Gas / Bloating
+            [
+                'keywords' => ['qorin dam', 'dam bo', 'gaz yig', 'meteori', 'вздутие', 'газы', 'bloating', 'gas'],
+                'uz' => [
+                    'title' => '💨 <b>Qorin dam bo‘lishi</b>',
+                    'meds' => ['<b>Espumizan (Simetikon)</b>', '<b>Mezim / Pankreatin</b>', '<b>Ukrop suvi / Moychechak (romashka) choyi</b>'],
+                    'care' => ['Gazli ichimlik va shoshilib ovqatlanishdan saqlaning'],
+                ],
+                'ru' => [
+                    'title' => '💨 <b>Вздутие / Газы</b>',
+                    'meds' => ['<b>Эспумизан (Симетикон)</b>', '<b>Мезим / Панкреатин</b>'],
+                    'care' => ['Избегайте газировки и ешьте не спеша'],
+                ],
+                'en' => [
+                    'title' => '💨 <b>Bloating / Gas</b>',
+                    'meds' => ['<b>Simethicone (Espumisan)</b>'],
+                    'care' => ['Avoid fizzy drinks and eat slowly'],
+                ],
+            ],
+        ];
     }
 
     /**
@@ -159,7 +856,7 @@ final class BotAssistant
         return false;
     }
 
-    private static function tryLlmReply(string $text, string $name, string $lang): ?string
+    private static function tryLlmReply(string $text, string $name, string $lang, bool $healthMode): ?string
     {
         $geminiKey = trim(Env::get('GEMINI_API_KEY', ''));
         if ($geminiKey === '') {
@@ -168,13 +865,13 @@ final class BotAssistant
         try {
             $model = Env::get('GEMINI_MODEL', 'gemini-2.5-flash');
             $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode($model) . ':generateContent?key=' . rawurlencode($geminiKey);
-            $sys = "You are Dori Vaqti, a friendly medicine reminder Telegram bot created by Abdulvohid. "
-                . "If asked who created you, say: 'Abdulvohid meni yaratgan!' (in the user's language). "
-                . "Respond warmly, concisely (max 4 short lines), in {$lang}. Never prescribe medicines or diagnose illnesses.";
+            $sys = $healthMode
+                ? "You are Dori Vaqti, created by Abdulvohid. Answer in {$lang} briefly (max 6 short bullet lines): list commonly used OTC options and safe home care for the user's symptom. Do NOT prescribe prescription-only drugs or exact pediatric doses. Mention 103 for red flags."
+                : "You are Dori Vaqti, a friendly medicine reminder Telegram bot created by Abdulvohid. If asked who created you, say: 'Abdulvohid meni yaratgan!' (in the user's language). Respond warmly, concisely (max 5 short lines), in {$lang}.";
             $body = json_encode([
                 'systemInstruction' => ['parts' => [['text' => $sys]]],
                 'contents' => [['parts' => [['text' => "User ({$name}): {$text}"]]]],
-                'generationConfig' => ['temperature' => 0.4, 'maxOutputTokens' => 220],
+                'generationConfig' => ['temperature' => 0.35, 'maxOutputTokens' => 280],
             ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
             $ch = curl_init($url);
