@@ -462,6 +462,24 @@ final class BotHandler
                 $lang = $this->userLang($user);
                 $parsed = $this->extractTimesWithAiFallback($text, $lang);
                 if ($parsed === []) {
+                    // If user typed a known medicine name instead of a time, switch cleanly to that medicine!
+                    if (MedicineDictionary::hasKnownMedicine($text)) {
+                        $fixed = MedicineDictionary::correctTitle(trim($text));
+                        $newPayload = [
+                            'title' => $fixed['title'],
+                            'dose_text' => '',
+                            'days' => $this->parseWeekdaysFromText($text) ?: [1, 2, 3, 4, 5, 6, 7],
+                            'times' => [],
+                            'time_page' => 6,
+                        ];
+                        $this->setState($chatId, 'med_times', $newPayload);
+                        $this->telegram->sendMessage(
+                            $chatId,
+                            $this->buildTimesPrompt($newPayload, $lang),
+                            $this->buildTimesKeyboard([], $lang, 6)
+                        );
+                        return;
+                    }
                     $this->telegram->sendMessage(
                         $chatId,
                         $lang === 'ru'
@@ -524,6 +542,13 @@ final class BotHandler
                             $this->buildQuickScheduleKeyboard($payload, $lang)
                         );
                         return;
+                    }
+                    // If user typed a known medicine name instead of a time, switch cleanly to it!
+                    if (MedicineDictionary::hasKnownMedicine($text)) {
+                        $this->clearState($chatId);
+                        if ($this->tryHandleNaturalInput($user, $text, false)) {
+                            return;
+                        }
                     }
                     $this->telegram->sendMessage(
                         $chatId,
