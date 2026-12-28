@@ -883,9 +883,29 @@ final class BotHandler
             $this->setState($chatId, 'awaiting_quiet', []);
             $this->telegram->sendMessage(
                 $chatId,
-                "🌙 <b>Jim soatlarni kiriting:</b>\n\nFormat: <code>23:00-07:00</code> (bu vaqt oralig‘ida qayta eslatmalar bezovta qilmaydi).\n<i>O‘chirish uchun <code>0</code> yuboring.</i>",
+                "🌙 <b>Jim soatlar (tunda bezovta qilmaslik)</b>\n\n"
+                . "Format: <code>23:00-07:00</code> (bu vaqtda qayta eslatmalar yuborilmaydi).\n"
+                . "<i>24/7 ishlashi uchun o‘chiq qoldiring (o‘chirish: <code>0</code>).</i>",
                 $this->cancelKeyboard($this->userLang($user))
             );
+            return;
+        }
+
+        if ($data === 'ask_name') {
+            $this->telegram->answerCallbackQuery($callbackId);
+            $this->askForPatientName($chatId, false);
+            return;
+        }
+
+        if ($data === 'open_report') {
+            $this->telegram->answerCallbackQuery($callbackId);
+            $this->sendDailyReport($user);
+            return;
+        }
+
+        if ($data === 'run_test') {
+            $this->telegram->answerCallbackQuery($callbackId, '🔔');
+            $this->sendTestReminder($user);
             return;
         }
 
@@ -915,6 +935,11 @@ final class BotHandler
         }
 
         if ($data === 'ask_phone') {
+            $st = $this->getState($chatId);
+            if ($st !== null && $st['step'] === 'awaiting_phone') {
+                $this->telegram->answerCallbackQuery($callbackId);
+                return;
+            }
             $this->telegram->answerCallbackQuery($callbackId);
             $this->askPhoneContact($chatId, $this->userLang($user));
             return;
@@ -1649,20 +1674,24 @@ final class BotHandler
         $cgLabel = !empty($user['caregiver_chat_id']) ? '<code>' . (int) $user['caregiver_chat_id'] . '</code>' : ($lang === 'ru' ? 'нет' : ($lang === 'en' ? 'none' : 'biriktirilmagan'));
         $quietLabel = (!empty($user['quiet_start']) && !empty($user['quiet_end'])) ? Support::escape($user['quiet_start'] . '–' . $user['quiet_end']) : ($lang === 'ru' ? 'выкл.' : ($lang === 'en' ? 'off' : 'o‘chiq'));
 
+        $nameDisp = !empty($user['patient_name']) ? Support::escape((string) $user['patient_name']) : ($lang === 'ru' ? 'не указано' : ($lang === 'en' ? 'not set' : 'kiritilmagan'));
         $text = match ($lang) {
             'ru' => "⚙️ <b>Настройки</b>\n\n"
+                . "👤 <b>Имя:</b> {$nameDisp}\n"
                 . "🌐 <b>Язык:</b> {$langName}\n"
                 . "🎙 <b>Голос AI:</b> {$voiceName}\n"
                 . "📱 <b>Телефон:</b> {$phone}\n"
                 . "🌙 <b>Тихие часы:</b> {$quietLabel}\n"
                 . "👨‍👩‍👧 <b>Близкий человек:</b> {$cgLabel}",
             'en' => "⚙️ <b>Settings</b>\n\n"
+                . "👤 <b>Name:</b> {$nameDisp}\n"
                 . "🌐 <b>Language:</b> {$langName}\n"
                 . "🎙 <b>AI voice:</b> {$voiceName}\n"
                 . "📱 <b>Phone:</b> {$phone}\n"
                 . "🌙 <b>Quiet hours:</b> {$quietLabel}\n"
                 . "👨‍👩‍👧 <b>Caregiver ID:</b> {$cgLabel}",
             default => "⚙️ <b>Sozlamalar</b>\n\n"
+                . "👤 <b>Ism:</b> {$nameDisp}\n"
                 . "🌐 <b>Til:</b> {$langName}\n"
                 . "🎙 <b>AI ovoz turi:</b> {$voiceName}\n"
                 . "📱 <b>Telefon:</b> {$phone}\n"
@@ -1683,12 +1712,19 @@ final class BotHandler
                 ['text' => $mark($voiceGender === 'female', $lang === 'ru' ? 'Жен.' : ($lang === 'en' ? 'Female' : 'Ayol')), 'callback_data' => 'set_voice:female'],
             ],
             [
-                ['text' => $lang === 'ru' ? '🎙 Прослушать голос' : ($lang === 'en' ? '🎙 Preview voice' : '🎙 Ovozni eshitish'), 'callback_data' => 'preview_voice'],
+                ['text' => $lang === 'ru' ? '👤 Имя' : ($lang === 'en' ? '👤 Name' : '👤 Ism'), 'callback_data' => 'ask_name'],
+                ['text' => $lang === 'ru' ? '📱 Телефон' : ($lang === 'en' ? '📱 Phone' : '📱 Telefon'), 'callback_data' => 'ask_phone'],
+            ],
+            [
+                ['text' => $lang === 'ru' ? '🎙 Озвучить' : ($lang === 'en' ? '🎙 Voice' : '🎙 Ovozni eshitish'), 'callback_data' => 'preview_voice'],
                 ['text' => $lang === 'ru' ? '🌙 Тихие часы' : ($lang === 'en' ? '🌙 Quiet hours' : '🌙 Jim soatlar'), 'callback_data' => 'ask_quiet'],
             ],
             [
+                ['text' => $lang === 'ru' ? '📊 Отчёт' : ($lang === 'en' ? '📊 Report' : '📊 Hisobot'), 'callback_data' => 'open_report'],
+                ['text' => $lang === 'ru' ? '🔔 Тест' : ($lang === 'en' ? '🔔 Test' : '🔔 Test eslatma'), 'callback_data' => 'run_test'],
+            ],
+            [
                 ['text' => $lang === 'ru' ? '👨‍👩‍👧 Близкий' : ($lang === 'en' ? '👨‍👩‍👧 Caregiver' : '👨‍👩‍👧 Yaqin inson'), 'callback_data' => 'ask_caregiver'],
-                ['text' => $lang === 'ru' ? '📱 Телефон' : ($lang === 'en' ? '📱 Phone' : '📱 Telefon'), 'callback_data' => 'ask_phone'],
             ],
         ];
         $miniAppUrl = trim(Env::get('MINIAPP_URL', ''));
@@ -1760,6 +1796,7 @@ final class BotHandler
 
     private function askPhoneContact(int $chatId, string $lang): void
     {
+        $this->setState($chatId, 'awaiting_phone', []);
         $btn = $lang === 'ru' ? '📱 Отправить мой номер' : ($lang === 'en' ? '📱 Send my phone number' : '📱 Raqamimni yuborish');
         $cancel = $lang === 'ru' ? '❌ Отмена' : ($lang === 'en' ? '❌ Cancel' : '❌ Bekor qilish');
         $prompt = match ($lang) {
