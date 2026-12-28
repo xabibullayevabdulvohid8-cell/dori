@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS users (
     first_name TEXT NULL,
     last_name TEXT NULL,
     phone TEXT NULL,
+    call_enabled INTEGER NOT NULL DEFAULT 1,
     auth_token TEXT NULL,
     voice_gender TEXT NOT NULL DEFAULT 'auto',
     lang TEXT NOT NULL DEFAULT 'uz',
@@ -160,13 +161,20 @@ CREATE TABLE IF NOT EXISTS call_logs (
     phone TEXT NULL,
     script_text TEXT NOT NULL,
     provider TEXT NOT NULL DEFAULT 'preview',
+    provider_call_sid TEXT NULL,
     status TEXT NOT NULL DEFAULT 'completed',
+    attempt_no INTEGER NOT NULL DEFAULT 1,
+    next_retry_at_utc TEXT NULL,
+    audio_url TEXT NULL,
+    error_text TEXT NULL,
     duration_sec INTEGER NOT NULL DEFAULT 0,
     created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NULL,
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_call_logs_user ON call_logs (user_id);
+CREATE INDEX IF NOT EXISTS idx_call_logs_status_retry ON call_logs (status, next_retry_at_utc);
 
 CREATE TABLE IF NOT EXISTS bot_meta (
     meta_key TEXT PRIMARY KEY,
@@ -182,6 +190,7 @@ SQL);
             'first_name' => 'ALTER TABLE users ADD COLUMN first_name TEXT NULL',
             'last_name' => 'ALTER TABLE users ADD COLUMN last_name TEXT NULL',
             'phone' => 'ALTER TABLE users ADD COLUMN phone TEXT NULL',
+            'call_enabled' => 'ALTER TABLE users ADD COLUMN call_enabled INTEGER NOT NULL DEFAULT 1',
             'auth_token' => 'ALTER TABLE users ADD COLUMN auth_token TEXT NULL',
             'voice_gender' => "ALTER TABLE users ADD COLUMN voice_gender TEXT NOT NULL DEFAULT 'auto'",
             'last_seen_at' => 'ALTER TABLE users ADD COLUMN last_seen_at TEXT NULL',
@@ -206,5 +215,21 @@ SQL);
         if (!in_array('end_date', $medCols, true)) {
             $pdo->exec('ALTER TABLE medications ADD COLUMN end_date TEXT NULL');
         }
+
+        $callCols = array_column($pdo->query('PRAGMA table_info(call_logs)')->fetchAll(), 'name');
+        $callMigrations = [
+            'provider_call_sid' => 'ALTER TABLE call_logs ADD COLUMN provider_call_sid TEXT NULL',
+            'attempt_no' => 'ALTER TABLE call_logs ADD COLUMN attempt_no INTEGER NOT NULL DEFAULT 1',
+            'next_retry_at_utc' => 'ALTER TABLE call_logs ADD COLUMN next_retry_at_utc TEXT NULL',
+            'audio_url' => 'ALTER TABLE call_logs ADD COLUMN audio_url TEXT NULL',
+            'error_text' => 'ALTER TABLE call_logs ADD COLUMN error_text TEXT NULL',
+            'updated_at_utc' => 'ALTER TABLE call_logs ADD COLUMN updated_at_utc TEXT NULL',
+        ];
+        foreach ($callMigrations as $name => $sql) {
+            if (!in_array($name, $callCols, true)) {
+                $pdo->exec($sql);
+            }
+        }
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_call_logs_status_retry ON call_logs (status, next_retry_at_utc)');
     }
 }

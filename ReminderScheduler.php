@@ -104,7 +104,7 @@ final class ReminderScheduler
         }
         $placeholders = implode(',', array_fill(0, count($nowTimes), '?'));
         $stmt = $this->pdo->prepare(
-            "SELECT u.id AS user_id, u.telegram_chat_id, u.patient_name, u.lang, u.voice_gender, u.timezone,
+            "SELECT u.id AS user_id, u.telegram_chat_id, u.patient_name, u.phone, u.call_enabled, u.lang, u.voice_gender, u.timezone,
                     m.id AS med_id, m.title, m.dose_text, m.weekdays_csv, mt.time_local
              FROM users u
              INNER JOIN medications m ON m.user_id = u.id
@@ -156,6 +156,8 @@ final class ReminderScheduler
                     'user_id' => $userId,
                     'chat_id' => (int) $row['telegram_chat_id'],
                     'patient_name' => (string) $row['patient_name'],
+                    'phone' => $row['phone'] ?? null,
+                    'call_enabled' => (int) ($row['call_enabled'] ?? 1),
                     'lang' => (string) ($row['lang'] ?? 'uz'),
                     'voice_gender' => (string) ($row['voice_gender'] ?? 'auto'),
                     'date' => $slotDate,
@@ -252,6 +254,7 @@ final class ReminderScheduler
         $updDeactivateStmt = $this->pdo->prepare('UPDATE users SET is_active = 0, updated_at = :now WHERE id = :uid');
         $updRetryFastStmt = $this->pdo->prepare('UPDATE reminder_logs SET attempt_no = 0, next_retry_at_utc = :nr, updated_at_utc = :now WHERE id = :id');
 
+        $callsEnabled = Env::get('VOICE_CALLS_ENABLED', '0') === '1';
         $sentCount = 0;
         $voiceQueue = [];
         foreach ($results as $logId => $res) {
@@ -259,6 +262,15 @@ final class ReminderScheduler
             if ($res['ok']) {
                 if ($res['message_id'] > 0) {
                     $updMsgStmt->execute([':mid' => $res['message_id'], ':id' => $logId]);
+                }
+                if ($callsEnabled && !empty($bundle['phone']) && (int) ($bundle['call_enabled'] ?? 1) === 1) {
+                    $this->voiceService->queueCall([
+                        'id' => $bundle['user_id'],
+                        'patient_name' => $bundle['patient_name'],
+                        'phone' => $bundle['phone'],
+                        'lang' => $bundle['lang'] ?? 'uz',
+                        'voice_gender' => $bundle['voice_gender'] ?? 'auto',
+                    ], $bundle['items'], (int) $logId);
                 }
                 $voiceQueue[] = $bundle;
                 $sentCount++;
@@ -347,7 +359,7 @@ final class ReminderScheduler
     {
         $nowUtc = Support::nowUtc();
         $stmt = $this->pdo->prepare(
-            "SELECT rl.*, u.telegram_chat_id, u.patient_name, u.lang, u.timezone, u.quiet_start, u.quiet_end, u.caregiver_chat_id
+            "SELECT rl.*, u.telegram_chat_id, u.patient_name, u.phone, u.call_enabled, u.voice_gender, u.lang, u.timezone, u.quiet_start, u.quiet_end, u.caregiver_chat_id
              FROM reminder_logs rl
              INNER JOIN users u ON u.id = rl.user_id
              WHERE rl.status IN ('sent', 'snoozed')

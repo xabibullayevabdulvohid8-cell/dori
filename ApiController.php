@@ -81,6 +81,9 @@ final class ApiController
                 $route === 'patient/ai-call' && $method === 'POST' => $this->triggerAiCall($input),
                 $route === 'patient/voice-parse' && $method === 'POST' => $this->parseVoiceRecipe($input),
                 $route === 'tts/audio' && $method === 'GET' => $this->streamTtsAudio((string) ($_GET['id'] ?? '')),
+                $route === 'voice/twiml' => $this->voiceTwimlEndpoint(),
+                $route === 'voice/dtmf' => $this->voiceDtmfEndpoint(),
+                $route === 'voice/status' => $this->voiceStatusEndpoint($input),
                 $route === 'admin/calls' && $method === 'GET' => ['ok' => true, 'calls' => $this->adminCalls()],
 
                 // Telegram Mini App endpoints (strictly isolated via HMAC-SHA256 verified X-Telegram-Init-Data)
@@ -102,6 +105,54 @@ final class ApiController
         } catch (Throwable $e) {
             $this->jsonResponse(['ok' => false, 'error' => $e->getMessage()], 500);
         }
+    }
+
+    private function voiceTwimlEndpoint(): array
+    {
+        $callId = (int) ($_GET['call_id'] ?? 0);
+        $sig = (string) ($_GET['sig'] ?? '');
+        $vs = new VoiceCallService($this->pdo);
+        if (!$vs->verifyCallSignature($callId, $sig)) {
+            http_response_code(403);
+            exit('Forbidden');
+        }
+        header('Content-Type: text/xml; charset=utf-8');
+        echo $vs->buildTwiml($callId, $sig);
+        exit;
+    }
+
+    private function voiceDtmfEndpoint(): array
+    {
+        $callId = (int) ($_GET['call_id'] ?? 0);
+        $sig = (string) ($_GET['sig'] ?? '');
+        $vs = new VoiceCallService($this->pdo);
+        if (!$vs->verifyCallSignature($callId, $sig)) {
+            http_response_code(403);
+            exit('Forbidden');
+        }
+        $digit = trim((string) ($_POST['Digits'] ?? $_GET['Digits'] ?? ''));
+        header('Content-Type: text/xml; charset=utf-8');
+        echo $vs->handleDtmf($callId, $digit);
+        exit;
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    private function voiceStatusEndpoint(array $input): array
+    {
+        $callId = (int) ($_GET['call_id'] ?? ($input['call_id'] ?? 0));
+        $sig = (string) ($_GET['sig'] ?? '');
+        $vs = new VoiceCallService($this->pdo);
+        if (!$vs->verifyCallSignature($callId, $sig)) {
+            throw new ApiHttpException('Forbidden', 403);
+        }
+        $status = (string) ($_POST['CallStatus'] ?? $input['data']['event_type'] ?? $input['status'] ?? '');
+        $duration = (int) ($_POST['CallDuration'] ?? $input['duration_sec'] ?? 0);
+        $err = (string) ($_POST['ErrorMessage'] ?? $input['error'] ?? '');
+        $vs->handleStatusCallback($callId, $status, $duration, $err);
+        return ['ok' => true];
     }
 
     /**

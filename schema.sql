@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS users (
     first_name VARCHAR(80) NULL,
     last_name VARCHAR(80) NULL,
     phone VARCHAR(32) NULL,
+    call_enabled TINYINT(1) NOT NULL DEFAULT 1,
     auth_token CHAR(64) NULL UNIQUE,
     voice_gender VARCHAR(12) NOT NULL DEFAULT 'auto',
     lang VARCHAR(8) NOT NULL DEFAULT 'uz',
@@ -83,10 +84,17 @@ CREATE TABLE IF NOT EXISTS call_logs (
     phone VARCHAR(32) NULL,
     script_text TEXT NOT NULL,
     provider VARCHAR(32) NOT NULL DEFAULT 'preview',
+    provider_call_sid VARCHAR(120) NULL,
     status VARCHAR(24) NOT NULL DEFAULT 'completed',
+    attempt_no TINYINT UNSIGNED NOT NULL DEFAULT 1,
+    next_retry_at_utc DATETIME NULL,
+    audio_url VARCHAR(255) NULL,
+    error_text VARCHAR(255) NULL,
     duration_sec INT UNSIGNED NOT NULL DEFAULT 0,
     created_at_utc DATETIME NOT NULL,
+    updated_at_utc DATETIME NULL,
     INDEX idx_call_logs_user (user_id),
+    INDEX idx_call_logs_status_retry (status, next_retry_at_utc),
     CONSTRAINT fk_call_logs_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

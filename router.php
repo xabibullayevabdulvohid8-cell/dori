@@ -17,6 +17,7 @@ $blockedPrefixes = [
     '/database',
     '/bot.php',
     '/scheduler.php',
+    '/call_worker.php',
     '/router.php',
     '/README.md',
     '/start_bot.bat',

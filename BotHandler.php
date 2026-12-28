@@ -986,6 +986,21 @@ final class BotHandler
             return;
         }
 
+        if ($data === 'set_call:toggle') {
+            $cur = (int) ($user['call_enabled'] ?? 1);
+            $next = $cur === 1 ? 0 : 1;
+            $this->pdo->prepare('UPDATE users SET call_enabled = :ce, updated_at = :now WHERE id = :id')
+                ->execute([':ce' => $next, ':now' => Support::nowUtc(), ':id' => (int) $user['id']]);
+            $user['call_enabled'] = $next;
+            $lang = $this->userLang($user);
+            $toast = $next === 1
+                ? ($lang === 'ru' ? 'Звонки включены 📞' : ($lang === 'en' ? 'Phone calls ON 📞' : 'Qo‘ng‘iroq yoqildi 📞'))
+                : ($lang === 'ru' ? 'Звонки выключены' : ($lang === 'en' ? 'Phone calls OFF' : 'Qo‘ng‘iroq o‘chirildi'));
+            $this->telegram->answerCallbackQuery($callbackId, $toast);
+            $this->sendSettings($user, $messageId);
+            return;
+        }
+
         if ($data === 'ask_phone') {
             $st = $this->getState($chatId);
             if ($st !== null && $st['step'] === 'awaiting_phone') {
@@ -1816,6 +1831,15 @@ final class BotHandler
             ],
             [
                 ['text' => $lang === 'ru' ? '👨‍👩‍👧 Близкий' : ($lang === 'en' ? '👨‍👩‍👧 Caregiver' : '👨‍👩‍👧 Yaqin inson'), 'callback_data' => 'ask_caregiver'],
+                [
+                    'text' => ((int) ($user['call_enabled'] ?? 1) === 1 ? '📞 ' : '🔕 ')
+                        . ($lang === 'ru'
+                            ? ((int) ($user['call_enabled'] ?? 1) === 1 ? 'Звонок: Вкл' : 'Звонок: Выкл')
+                            : ($lang === 'en'
+                                ? ((int) ($user['call_enabled'] ?? 1) === 1 ? 'Call: ON' : 'Call: OFF')
+                                : ((int) ($user['call_enabled'] ?? 1) === 1 ? 'Qo‘ng‘iroq: Yoq' : 'Qo‘ng‘iroq: O‘ch'))),
+                    'callback_data' => 'set_call:toggle',
+                ],
             ],
         ];
         $miniAppUrl = trim(Env::get('MINIAPP_URL', ''));

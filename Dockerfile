@@ -38,8 +38,9 @@ RUN mkdir -p /app/src /app/database /app/deploy /app/admin-web/src/styles /app/s
 
 EXPOSE 8080
 
-# Starts 3 isolated auto-restarting processes so users NEVER freeze each other:
+# Starts 4 isolated auto-restarting processes so 100+ users & phone calls NEVER freeze each other:
 # 1) fast polling bot (--no-scheduler) for instant replies & button taps
 # 2) dedicated parallel reminder scheduler (--loop) with curl_multi bursts
-# 3) multi-worker PHP web server (PHP_CLI_SERVER_WORKERS=3) for concurrent Mini App & API
-CMD ["/bin/sh", "-c", "(while true; do php /app/bot.php --no-scheduler; echo '[DoriBot] restarted in 3s'; sleep 3; done) & (while true; do php /app/scheduler.php --loop; echo '[Scheduler] restarted in 3s'; sleep 3; done) & PHP_CLI_SERVER_WORKERS=3 exec php -S 0.0.0.0:${PORT:-8080} /app/router.php"]
+# 3) dedicated parallel phone call worker (--loop) dispatching Twilio/Telnyx/SIP calls concurrently
+# 4) multi-worker PHP web server (PHP_CLI_SERVER_WORKERS=3) for concurrent Mini App, API & TwiML webhooks
+CMD ["/bin/sh", "-c", "(while true; do php /app/bot.php --no-scheduler; echo '[DoriBot] restarted in 3s'; sleep 3; done) & (while true; do php /app/scheduler.php --loop; echo '[Scheduler] restarted in 3s'; sleep 3; done) & (while true; do php /app/call_worker.php --loop; echo '[CallWorker] restarted in 3s'; sleep 3; done) & PHP_CLI_SERVER_WORKERS=3 exec php -S 0.0.0.0:${PORT:-8080} /app/router.php"]
