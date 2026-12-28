@@ -184,7 +184,7 @@ final class BotHandler
 
         $state = $this->getState($chatId);
         if ($state !== null) {
-            $this->handleStateInput($user, $state['step'], $state['payload'], $text);
+            $this->handleStateInput($user, $state['step'], $state['payload'], $text, (int) ($message['message_id'] ?? 0));
             return;
         }
 
@@ -304,11 +304,15 @@ final class BotHandler
      * @param array<string, mixed> $user
      * @param array<string, mixed> $payload
      */
-    private function handleStateInput(array $user, string $step, array $payload, string $text): void
+    private function handleStateInput(array $user, string $step, array $payload, string $text, int $incomingMsgId = 0): void
     {
         $chatId = (int) $user['telegram_chat_id'];
 
         switch ($step) {
+            case 'awaiting_confirm_delete':
+                $this->handleDeleteConfirmReply($user, $text, $incomingMsgId);
+                return;
+
             case 'awaiting_phone':
                 $phone = preg_replace('/[^\d+]/', '', trim($text)) ?? '';
                 if (!preg_match('/^\+?\d{7,15}$/', $phone)) {
@@ -845,8 +849,10 @@ final class BotHandler
         }
 
         if ($data === 'reset_all:cancel') {
-            $this->telegram->answerCallbackQuery($callbackId, 'Bekor qilindi');
-            $this->telegram->editMessageText($chatId, $messageId, '✅ Ma’lumotlaringiz saqlanib qoldi.');
+            $this->clearState($chatId);
+            $lang = $this->userLang($user);
+            $kept = $lang === 'ru' ? '✅ Хорошо, ваши данные сохранены.' : ($lang === 'en' ? '✅ Okay, your data is safe.' : '✅ Yaxshi, ma’lumotlaringiz saqlanib qoldi.');
+            $this->telegram->editAndAnswer($chatId, $messageId, $kept, null, $callbackId, 'Bekor qilindi');
             return;
         }
 
@@ -1830,9 +1836,14 @@ final class BotHandler
             return;
         }
 
-        if ($this->isDeleteAllCommand($transcript)) {
+        if ($state !== null && $state['step'] === 'awaiting_confirm_delete') {
             $delFromMsg = max($statusMsgId, (int) ($message['message_id'] ?? 0));
-            $this->executeDeleteAllUserData('', $user, $delFromMsg);
+            $this->handleDeleteConfirmReply($user, $transcript, $delFromMsg, $statusMsgId);
+            return;
+        }
+
+        if ($this->isDeleteAllCommand($transcript)) {
+            $this->askConfirmDeleteAll($chatId, $lang, $statusMsgId);
             return;
         }
 
@@ -2532,29 +2543,75 @@ final class BotHandler
         return false;
     }
 
-    private function askConfirmDeleteAll(int $chatId, string $lang): void
+    private function askConfirmDeleteAll(int $chatId, string $lang, int $replaceMessageId = 0): void
     {
+        $this->setState($chatId, 'awaiting_confirm_delete', []);
         $text = match ($lang) {
-            'ru' => "⚠️ <b>Удалить все ваши данные?</b>\n\nВаше имя, телефон, все лекарства и история будут удалены (других пользователей это не затронет).",
-            'en' => "⚠️ <b>Delete all your data?</b>\n\nYour name, phone, medicines and history will be removed (other users are not affected).",
-            default => "⚠️ <b>Hamma ma’lumotlaringiz o‘chirilsinmi?</b>\n\nIsmingiz, telefon raqamingiz, barcha dorilaringiz va tarixingiz o‘chiriladi (boshqa foydalanuvchilarga ta’sir qilmaydi).",
+            'ru' => "⚠️ <b>Удалить чат и все ваши данные полностью?</b>\n\nВаше имя, телефон, лекарства и переписка (за 48 ч.) будут удалены.\nОтветьте <b>«Да»</b> / <b>«Нет»</b> (кнопкой, текстом или голосом):",
+            'en' => "⚠️ <b>Delete the chat and all your data completely?</b>\n\nYour name, phone, medicines and recent messages (48h) will be removed.\nReply <b>“Yes”</b> / <b>“No”</b> (button, text, or voice):",
+            default => "⚠️ <b>Chatni butunlay o‘chirishni xohlaysizmi?</b>\n\nIsmingiz, telefon raqamingiz, barcha dorilaringiz va yozishmalar (48 soat ichidagi) o‘chiriladi.\n<b>«Ha»</b> yoki <b>«Yo‘q»</b> tugmasini bosing (yoki yozma/ovoz bilan ayting):",
         };
-        $this->telegram->sendMessage($chatId, $text, [
+        $markup = [
             'inline_keyboard' => [
                 [
                     [
-                        'text' => $lang === 'ru' ? '✅ Да, удалить всё' : ($lang === 'en' ? '✅ Yes, delete all' : '✅ Ha, hammasini o‘chirish'),
+                        'text' => $lang === 'ru' ? '✅ Да' : ($lang === 'en' ? '✅ Yes' : '✅ Ha'),
                         'callback_data' => 'reset_all:confirm',
                     ],
-                ],
-                [
                     [
-                        'text' => $lang === 'ru' ? '❌ Отмена' : ($lang === 'en' ? '❌ Cancel' : '❌ Bekor qilish'),
+                        'text' => $lang === 'ru' ? '❌ Нет' : ($lang === 'en' ? '❌ No' : '❌ Yo‘q'),
                         'callback_data' => 'reset_all:cancel',
                     ],
                 ],
             ],
-        ]);
+        ];
+        if ($replaceMessageId > 0) {
+            $this->telegram->editMessageText($chatId, $replaceMessageId, $text, $markup);
+        } else {
+            $this->telegram->sendMessage($chatId, $text, $markup);
+        }
+    }
+
+    /**
+     * Handles text or voice "Ha" / "Yo'q" confirmation for deleting everything.
+     *
+     * @param array<string, mixed> $user
+     */
+    private function handleDeleteConfirmReply(array $user, string $text, int $delFromMsgId, int $statusMsgId = 0): void
+    {
+        $chatId = (int) $user['telegram_chat_id'];
+        $lang = $this->userLang($user);
+        $lower = mb_strtolower(trim($text), 'UTF-8');
+        $lower = str_replace(['‘', '’', 'ʻ', 'ʼ', '`'], "'", $lower);
+
+        $isYes = preg_match('/(?:^|[^\p{L}])(?:ha|xa|xo\'?p|mayli|albatta|o\'?chir\w*|tozal\w*|да|конечно|удал\w*|очист\w*|yes|yeah|yep|confirm|delete)(?=[^\p{L}]|$)/u', $lower) === 1;
+        $isNo = preg_match('/(?:^|[^\p{L}])(?:yo\'?q|yoq|kerakmas|bekor|qolsin|to\'?xta|нет|не\s+надо|отмен\w*|оставь|no|nope|cancel|keep)(?=[^\p{L}]|$)/u', $lower) === 1;
+
+        if ($isYes && !$isNo) {
+            $this->executeDeleteAllUserData('', $user, $delFromMsgId);
+            return;
+        }
+        if ($isNo && !$isYes) {
+            $this->clearState($chatId);
+            $kept = $lang === 'ru'
+                ? '✅ Хорошо, ваши данные и чат сохранены.'
+                : ($lang === 'en' ? '✅ Okay, your data and chat are safe.' : '✅ Yaxshi, ma’lumotlaringiz va chatingiz saqlanib qoldi.');
+            if ($statusMsgId > 0) {
+                $this->telegram->editMessageText($chatId, $statusMsgId, $kept);
+            } else {
+                $this->telegram->sendMessage($chatId, $kept, $this->mainMenuKeyboard($lang));
+            }
+            return;
+        }
+
+        $askAgain = $lang === 'ru'
+            ? 'Пожалуйста, ответьте <b>«Да»</b> или <b>«Нет»</b> (или нажмите кнопку выше):'
+            : ($lang === 'en' ? 'Please reply <b>“Yes”</b> or <b>“No”</b> (or tap a button above):' : 'Iltimos, <b>«Ha»</b> yoki <b>«Yo‘q»</b> deb javob bering (yoki yuqoridagi tugmani bosing):');
+        if ($statusMsgId > 0) {
+            $this->telegram->editMessageText($chatId, $statusMsgId, $askAgain);
+        } else {
+            $this->telegram->sendMessage($chatId, $askAgain);
+        }
     }
 
     /**

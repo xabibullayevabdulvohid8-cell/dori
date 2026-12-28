@@ -657,7 +657,7 @@ final class MedicineDictionary
      *
      * @return array<int, string>
      */
-    public static function suggest(string $rawTitle, int $limit = 3): array
+    public static function suggest(string $rawTitle, int $limit = 3, bool $allowRemote = false): array
     {
         self::boot();
         $trimmed = trim($rawTitle);
@@ -716,8 +716,8 @@ final class MedicineDictionary
         usort($scored, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
         $local = array_column(array_slice($scored, 0, max(1, $limit)), 'name');
 
-        // Tier 2: if local 429-drug catalog has < 2 suggestions, query free global NIH RxNorm spelling API (cached, 2.5s timeout)
-        if (count($local) < $limit && strlen($inputRaw) >= 5 && !$isCyrillic) {
+        // Tier 2 (disabled during live bot hot-path so replies never stall on external HTTP)
+        if ($allowRemote && count($local) < $limit && strlen($inputRaw) >= 5 && !$isCyrillic) {
             foreach (self::rxNormSpellingSuggestions($trimmed, $limit) as $remote) {
                 if (!in_array($remote, $local, true)) {
                     $local[] = $remote;

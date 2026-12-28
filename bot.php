@@ -69,24 +69,8 @@ echo "[DoriBot] Ishga tushdi (@dori_time_bot). To‘xtatish uchun Ctrl+C bosing.
 
 while (true) {
     try {
-        // Run scheduler immediately on each new minute, or every 20s for retries
-        $curMinute = gmdate('Y-m-d H:i');
-        if ($curMinute !== $lastSchedulerMinute || (time() - $lastSchedulerTick) >= 20) {
-            $stats = $scheduler->runOnce();
-            $lastSchedulerTick = time();
-            $lastSchedulerMinute = $curMinute;
-            if (($stats['sent'] + $stats['retried'] + $stats['missed']) > 0) {
-                echo sprintf(
-                    "[%s] Eslatmalar: yuborildi=%d, qayta=%d, javobsiz=%d\n",
-                    date('Y-m-d H:i:s'),
-                    $stats['sent'],
-                    $stats['retried'],
-                    $stats['missed']
-                );
-            }
-        }
-
-        $updates = $telegram->getUpdates($offset, 10);
+        // Handle incoming user messages/taps FIRST for minimum latency
+        $updates = $telegram->getUpdates($offset, 5);
         $consecutiveErrors = 0;
         $dirtyOffset = false;
         foreach ($updates as $update) {
@@ -103,6 +87,23 @@ while (true) {
         }
         if ($dirtyOffset) {
             storeOffset($pdo, $offset);
+        }
+
+        // Run scheduler immediately on each new minute, or every 20s for retries
+        $curMinute = gmdate('Y-m-d H:i');
+        if ($curMinute !== $lastSchedulerMinute || (time() - $lastSchedulerTick) >= 20) {
+            $stats = $scheduler->runOnce();
+            $lastSchedulerTick = time();
+            $lastSchedulerMinute = $curMinute;
+            if (($stats['sent'] + $stats['retried'] + $stats['missed']) > 0) {
+                echo sprintf(
+                    "[%s] Eslatmalar: yuborildi=%d, qayta=%d, javobsiz=%d\n",
+                    date('Y-m-d H:i:s'),
+                    $stats['sent'],
+                    $stats['retried'],
+                    $stats['missed']
+                );
+            }
         }
     } catch (Throwable $e) {
         $consecutiveErrors++;
