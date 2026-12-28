@@ -305,7 +305,7 @@ final class Support
         $tokens = preg_split('/[\s,;]+/', trim($raw)) ?: [];
         $times = [];
         foreach ($tokens as $token) {
-            if (preg_match('/^(\d{1,2}):(\d{1,2})$/', $token, $m)) {
+            if (preg_match('/^(\d{1,2})[:.](\d{1,2})$/', $token, $m)) {
                 $hour = (int) $m[1];
                 $min = (int) $m[2];
                 if ($hour >= 0 && $hour <= 23 && $min >= 0 && $min <= 59) {

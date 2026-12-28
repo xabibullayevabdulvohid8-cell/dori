@@ -614,16 +614,16 @@ PROMPT;
 
     private function extractCourseDaysLocally(string $lower): ?int
     {
-        if (preg_match('/(?:^|[^\p{L}\d])(\d{1,4})\s*(?:kun|kunlik|дн(?:я|ей)|день|days?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
+        if (preg_match('/(?:^|[^\p{L}\d])(\d{1,4})\s*(?:kun\w*|дн(?:я|ей)|день|days?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
             $d = (int) $m[1];
             if ($d >= 1 && $d <= 3650) {
                 return $d;
             }
         }
-        if (preg_match('/(?:^|[^\p{L}\d])(\d{1,3})\s*(?:hafta|недел[яиь]|weeks?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
+        if (preg_match('/(?:^|[^\p{L}\d])(\d{1,3})\s*(?:hafta\w*|недел[яиью]|weeks?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
             return min(3650, max(1, (int) $m[1]) * 7);
         }
-        if (preg_match('/(?:^|[^\p{L}\d])(\d{1,2})\s*(?:oy|oylik|месяц(?:а|ев)?|months?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
+        if (preg_match('/(?:^|[^\p{L}\d])(\d{1,2})\s*(?:oy(?:ga|lik|da|dan)?|месяц(?:а|ев)?|months?)(?:[^\p{L}\d]|$)/u', $lower, $m)) {
             return min(3650, max(1, (int) $m[1]) * 30);
         }
         return null;
@@ -668,10 +668,10 @@ PROMPT;
             '/\b(?:uchta|uch\s+ta)\b/ui' => '3 ta',
             '/\b(?:to\'rtta|tortta|to\'rt\s+ta)\b/ui' => '4 ta',
             '/\b(?:yarimta|yarim\s+ta)\b/ui' => '0.5 ta',
-            '/\bbir(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy|hafta|kun)\b)/ui' => '1',
-            '/\bikki(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy|hafta|kun)\b)/ui' => '2',
-            '/\buch(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy|hafta|kun)\b)/ui' => '3',
-            '/\bbesh(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy|hafta|kun)\b)/ui' => '5',
+            '/\bbir(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy(?:ga|lik|da)?|hafta\w*|kun\w*)\b)/ui' => '1',
+            '/\bikki(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy(?:ga|lik|da)?|hafta\w*|kun\w*)\b)/ui' => '2',
+            '/\buch(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy(?:ga|lik|da)?|hafta\w*|kun\w*)\b)/ui' => '3',
+            '/\bbesh(?=\s+(?:tabletka|kapsula|tomchi|qoshiq|dona|oy(?:ga|lik|da)?|hafta\w*|kun\w*)\b)/ui' => '5',
             '/\byetti(?=\s+(?:kun)\b)/ui' => '7',
             '/\bo\'n(?=\s+(?:kun)\b)/ui' => '10',
             '/\b(?:oltida|olti\s*da|olti\s*ta(?=\s*(?:$|[,.])))\b/ui' => '6 da',

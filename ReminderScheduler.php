@@ -96,8 +96,11 @@ final class ReminderScheduler
 
         $nowTimes = [];
         foreach ($timezones as $tz) {
-            $hm = Support::userLocalNow((string) $tz)->format('H:i');
+            $localNow = Support::userLocalNow((string) $tz);
+            $hm = $localNow->format('H:i');
+            $prevHm = $localNow->modify('-1 minute')->format('H:i');
             $nowTimes[$hm] = $hm;
+            $nowTimes[$prevHm] = $prevHm; // 2-minute catch-up window across brief restarts
         }
         $placeholders = implode(',', array_fill(0, count($nowTimes), '?'));
         $stmt = $this->pdo->prepare(
@@ -120,36 +123,47 @@ final class ReminderScheduler
             return 0;
         }
 
-        // Group due items per user for their current local HH:MM
+        // Group due items per user for their current (or 1-min catch-up) local HH:MM
         $dueByUser = [];
         foreach ($rows as $row) {
             $tz = (string) $row['timezone'];
             $localNow = Support::userLocalNow($tz);
-            $todayWeekday = (int) $localNow->format('N');
-            $nowHm = $localNow->format('H:i');
-
-            $days = Support::normalizeWeekdays(explode(',', (string) $row['weekdays_csv']));
-            if (!in_array($todayWeekday, $days, true)) {
+            $localPrev = $localNow->modify('-1 minute');
+            $rowTime = (string) $row['time_local'];
+            $matchedSlot = null;
+            if ($rowTime === $localNow->format('H:i')) {
+                $matchedSlot = $localNow;
+            } elseif ($rowTime === $localPrev->format('H:i')) {
+                $matchedSlot = $localPrev;
+            }
+            if ($matchedSlot === null) {
                 continue;
             }
-            if ((string) $row['time_local'] !== $nowHm) {
+
+            $slotWeekday = (int) $matchedSlot->format('N');
+            $slotHm = $matchedSlot->format('H:i');
+            $slotDate = $matchedSlot->format('Y-m-d');
+
+            $days = Support::normalizeWeekdays(explode(',', (string) $row['weekdays_csv']));
+            if (!in_array($slotWeekday, $days, true)) {
                 continue;
             }
 
             $userId = (int) $row['user_id'];
-            if (!isset($dueByUser[$userId])) {
-                $dueByUser[$userId] = [
+            $bundleKey = $userId . '|' . $slotDate . '|' . $slotHm;
+            if (!isset($dueByUser[$bundleKey])) {
+                $dueByUser[$bundleKey] = [
                     'user_id' => $userId,
                     'chat_id' => (int) $row['telegram_chat_id'],
                     'patient_name' => (string) $row['patient_name'],
                     'lang' => (string) ($row['lang'] ?? 'uz'),
                     'voice_gender' => (string) ($row['voice_gender'] ?? 'auto'),
-                    'date' => $localNow->format('Y-m-d'),
-                    'time' => $nowHm,
+                    'date' => $slotDate,
+                    'time' => $slotHm,
                     'items' => [],
                 ];
             }
-            $dueByUser[$userId]['items'][] = [
+            $dueByUser[$bundleKey]['items'][] = [
                 'med_id' => (int) $row['med_id'],
                 'title' => (string) $row['title'],
                 'dose_text' => $row['dose_text'],
@@ -230,7 +244,19 @@ final class ReminderScheduler
                 $this->trySendVoiceReminder($bundle['chat_id'], $bundle['patient_name'], $bundle['items'], $lang, (string) ($bundle['voice_gender'] ?? 'auto'));
                 $sentCount++;
             } catch (Throwable $e) {
-                error_log('[DoriBot] Failed to send reminder #' . $logId . ': ' . $e->getMessage());
+                $errMsg = $e->getMessage();
+                error_log('[DoriBot] Failed to send reminder #' . $logId . ': ' . $errMsg);
+                if (str_contains($errMsg, '(403)') || stripos($errMsg, 'bot was blocked') !== false || stripos($errMsg, 'user is deactivated') !== false) {
+                    // User blocked/deactivated the bot — stop retrying and don't falsely alert caregiver
+                    $this->pdo->prepare('UPDATE reminder_logs SET status = :st, next_retry_at_utc = NULL, updated_at_utc = :now WHERE id = :id')
+                        ->execute([':st' => 'missed', ':now' => Support::nowUtc(), ':id' => $logId]);
+                    $this->pdo->prepare('UPDATE users SET is_active = 0, updated_at = :now WHERE id = :uid')
+                        ->execute([':now' => Support::nowUtc(), ':uid' => $bundle['user_id']]);
+                } else {
+                    // Transient network/API failure — retry quickly in 1 minute
+                    $this->pdo->prepare('UPDATE reminder_logs SET attempt_no = 0, next_retry_at_utc = :nr, updated_at_utc = :now WHERE id = :id')
+                        ->execute([':nr' => gmdate('Y-m-d H:i:s', time() + 60), ':now' => Support::nowUtc(), ':id' => $logId]);
+                }
             }
         }
 
@@ -319,34 +345,70 @@ final class ReminderScheduler
 
             if (!$wasSnoozed && $nextAttempt > $maxAttempts) {
                 $medTitles = implode(', ', array_map(static fn (array $m): string => Support::escape((string) ($m['title'] ?? '')), $items));
-                $missedMsg = $lang === 'ru'
-                    ? sprintf(
+                $missedMsg = match ($lang) {
+                    'ru' => sprintf(
                         "⚠️ <b>%s</b>, не получен ответ на напоминание в <b>%s</b> (%s).",
                         Support::escape($patientName),
                         Support::escape((string) $log['scheduled_time']),
                         $medTitles
-                    )
-                    : sprintf(
+                    ),
+                    'en' => sprintf(
+                        "⚠️ <b>%s</b>, no response received for your <b>%s</b> reminder (%s).",
+                        Support::escape($patientName),
+                        Support::escape((string) $log['scheduled_time']),
+                        $medTitles
+                    ),
+                    default => sprintf(
                         "⚠️ <b>%s</b>, soat <b>%s</b> dagi dori eslatmasiga (%s) javob berilmadi.",
                         Support::escape($patientName),
                         Support::escape((string) $log['scheduled_time']),
                         $medTitles
-                    );
+                    ),
+                };
                 try {
                     $this->telegram->sendMessage($chatId, $missedMsg);
                 } catch (Throwable $e) {
-                    error_log('[DoriBot] Failed missed notice #' . $logId . ': ' . $e->getMessage());
+                    $errMsg = $e->getMessage();
+                    error_log('[DoriBot] Failed missed notice #' . $logId . ': ' . $errMsg);
+                    if (str_contains($errMsg, '(403)') || stripos($errMsg, 'bot was blocked') !== false) {
+                        $this->pdo->prepare('UPDATE users SET is_active = 0, updated_at = :now WHERE id = :uid')
+                            ->execute([':now' => Support::nowUtc(), ':uid' => (int) $log['user_id']]);
+                        $updStmt->execute([
+                            ':status' => 'missed',
+                            ':attempt' => $log['attempt_no'],
+                            ':next_retry' => null,
+                            ':mid' => null,
+                            ':now' => $nowUtc,
+                            ':id' => $logId,
+                        ]);
+                        $missed++;
+                        continue;
+                    }
                 }
 
                 // Notify optional caregiver / family member if configured
                 $caregiverId = !empty($log['caregiver_chat_id']) ? (int) $log['caregiver_chat_id'] : 0;
                 if ($caregiverId > 0 && $caregiverId !== $chatId) {
-                    $cgMsg = sprintf(
-                        "👨‍👩‍👧 <b>Yaqiningiz haqida ogohlantirish!</b>\n\n<b>%s</b> soat <b>%s</b> dagi dori eslatmasiga (%s) 3 marta javob bermadi. Iltimos, bog‘lanib tekshirib ko‘ring.",
-                        Support::escape($patientName),
-                        Support::escape((string) $log['scheduled_time']),
-                        $medTitles
-                    );
+                    $cgMsg = match ($lang) {
+                        'ru' => sprintf(
+                            "👨‍👩‍👧 <b>Предупреждение о близком!</b>\n\n<b>%s</b> не ответил(а) 3 раза на напоминание в <b>%s</b> (%s). Пожалуйста, свяжитесь и проверьте.",
+                            Support::escape($patientName),
+                            Support::escape((string) $log['scheduled_time']),
+                            $medTitles
+                        ),
+                        'en' => sprintf(
+                            "👨‍👩‍👧 <b>Family Alert!</b>\n\n<b>%s</b> did not respond 3 times to the <b>%s</b> reminder (%s). Please check in on them.",
+                            Support::escape($patientName),
+                            Support::escape((string) $log['scheduled_time']),
+                            $medTitles
+                        ),
+                        default => sprintf(
+                            "👨‍👩‍👧 <b>Yaqiningiz haqida ogohlantirish!</b>\n\n<b>%s</b> soat <b>%s</b> dagi dori eslatmasiga (%s) 3 marta javob bermadi. Iltimos, bog‘lanib tekshirib ko‘ring.",
+                            Support::escape($patientName),
+                            Support::escape((string) $log['scheduled_time']),
+                            $medTitles
+                        ),
+                    };
                     try {
                         $this->telegram->sendMessage($caregiverId, $cgMsg);
                     } catch (Throwable $e) {

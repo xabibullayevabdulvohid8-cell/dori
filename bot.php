@@ -123,9 +123,17 @@ function getStoredOffset(PDO $pdo): int
 
 function storeOffset(PDO $pdo, int $offset): void
 {
-    $stmt = $pdo->prepare(
-        'INSERT INTO bot_meta (meta_key, meta_value) VALUES (:k, :v)
-         ON CONFLICT(meta_key) DO UPDATE SET meta_value = excluded.meta_value'
-    );
+    $driver = (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    if ($driver === 'mysql') {
+        $stmt = $pdo->prepare(
+            'INSERT INTO bot_meta (meta_key, meta_value) VALUES (:k, :v)
+             ON DUPLICATE KEY UPDATE meta_value = VALUES(meta_value)'
+        );
+    } else {
+        $stmt = $pdo->prepare(
+            'INSERT INTO bot_meta (meta_key, meta_value) VALUES (:k, :v)
+             ON CONFLICT(meta_key) DO UPDATE SET meta_value = excluded.meta_value'
+        );
+    }
     $stmt->execute([':k' => 'last_update_id', ':v' => (string) $offset]);
 }

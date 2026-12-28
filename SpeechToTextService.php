@@ -89,11 +89,37 @@ final class SpeechToTextService
         }
 
         fclose($pipes[0]);
-        $stdout = (string) stream_get_contents($pipes[1]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+        $stdout = '';
+        $stderr = '';
+        $exitCode = -1;
+        $timedOut = false;
+        $deadline = microtime(true) + 15.0; // Hard 15s cap so STT can never freeze bot.php
+        while (true) {
+            $status = proc_get_status($proc);
+            $stdout .= (string) stream_get_contents($pipes[1]);
+            $stderr .= (string) stream_get_contents($pipes[2]);
+            if (!$status['running']) {
+                $exitCode = (int) $status['exitcode'];
+                break;
+            }
+            if (microtime(true) >= $deadline) {
+                $timedOut = true;
+                @proc_terminate($proc);
+                break;
+            }
+            usleep(50000);
+        }
         fclose($pipes[1]);
-        $stderr = (string) stream_get_contents($pipes[2]);
         fclose($pipes[2]);
-        $exitCode = proc_close($proc);
+        $closedCode = proc_close($proc);
+        if ($exitCode < 0 && !$timedOut) {
+            $exitCode = $closedCode;
+        }
+        if ($timedOut) {
+            throw new RuntimeException('Local STT timed out after 15s');
+        }
 
         if ($exitCode !== 0) {
             throw new RuntimeException('Local STT error (' . $exitCode . '): ' . trim($stderr));

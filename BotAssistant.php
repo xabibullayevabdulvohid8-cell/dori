@@ -524,7 +524,7 @@ final class BotAssistant
 
             // 2) Fever / Isitma
             [
-                'keywords' => ['isitma', 'harorat', 'temp', 'tempratura', 'qizib ket', 'issiq chiq', 'температура', 'жар', 'лихорадка', 'fever', 'high temp'],
+                'keywords' => ['isitma', 'istima', 'harorat', 'harorati', 'temp', 'tempratura', 'qizib ket', 'issiq chiq', 'температура', 'жар', 'лихорадка', 'fever', 'high temp'],
                 'uz' => [
                     'title' => '🌡 <b>Isitma (yuqori harorat)</b>',
                     'meds' => [
@@ -716,7 +716,7 @@ final class BotAssistant
 
             // 10) Nausea / Vomiting
             [
-                'keywords' => ['kongil ayni', "ko'ngil ayni", 'qusyap', 'qusdim', 'qusiq', 'тошнота', 'рвота', 'тошнит', 'nausea', 'vomit'],
+                'keywords' => ['kongil ayni', "ko'ngil ayni", 'qusyap', 'qusdim', 'qusiq', 'qusish', 'qayt qil', 'тошнота', 'рвота', 'тошнит', 'nausea', 'vomit'],
                 'uz' => [
                     'title' => '🤢 <b>Ko‘ngil aynishi / Qusish</b>',
                     'meds' => ['<b>Regidron</b> — suyuqlikni tiklash', '<b>Motilium (Domperidon)</b> yoki <b>Tserukal</b> (shifokor maslahati bilan)', '<b>Enterosgel / Smekta</b> — zaharlanish gumoni bo‘lsa'],

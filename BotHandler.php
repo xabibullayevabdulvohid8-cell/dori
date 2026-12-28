@@ -217,17 +217,8 @@ final class BotHandler
             return;
         }
 
-        // 2) Only treat idle text as a medicine entry when it REALLY looks like a medicine/schedule:
-        //    - contains a known pharmacy medicine name, OR
-        //    - contains explicit schedule/time/dose cues, OR
-        //    - is a short 1-2 word non-sentence token without Uzbek sentence/question endings!
-        $hasKnownDrug = MedicineDictionary::hasKnownMedicine($text);
-        $hasScheduleCue = preg_match('/\d{1,2}[:.]\d{2}|\b(?:soat|ertalab|kechqurun|tushda|har\s+kuni|toq\s+kun|juft\s+kun|dam\s+olish|dush|sesh|chorsh|paysh|juma|shanba|yaksh|tabletka|kapsula|dona|mahal|marta|kun\b|hafta|oy\b|утром|вечером|каждый|таблетк|дней|daily|tablet|pill)\b/ui', $text) === 1;
-        $wordCount = count(preg_split('/\s+/u', trim($text)) ?: []);
-        $looksLikeSentence = str_contains($text, '?')
-            || preg_match('/(?:man|yapman|yapti|yapmiz|bman|qoldim|ber\b|bering|ayt\b|ayting|to\'?plam|toplam|qarshi|kerak|bormi|qanday|qaysi|nima|kim\s+yarat|muallif|yaratuvch|soat\s+necha|assalom|salom|rahmat|raxmat|tashakkur|yordam|zerik|latifa|hazil|anekdot|fakt|topishmoq|charchad|xafaman|xayrli|isming|yoshin|qayerda|uylangan|robot|qalays|yaxshimis|choy|ovqat|kofe|men\s+|кто\s+|что\s+|как\s+|привет|спасибо|помощь|скучн|шутк|факт|загадк|устал|грустн|дай\b|список|против|хочу|болит|who\s+|what\s+|how\s+|hello|hi\b|thank|help|bored|joke|fact|riddle|tired|sad|give\s+me)/ui', $text) === 1;
-
-        if ($hasKnownDrug || $hasScheduleCue || ($wordCount <= 2 && !$looksLikeSentence)) {
+        // 2) Only treat idle text as a medicine entry when it REALLY looks like a medicine/schedule
+        if ($this->looksLikeNaturalMedicine($text)) {
             if ($this->tryHandleNaturalInput($user, $text, false)) {
                 return;
             }
@@ -240,6 +231,25 @@ final class BotHandler
             (string) ($user['timezone'] ?? $this->defaultTimezone)
         );
         $this->telegram->sendMessage($chatId, $reply, $this->mainMenuKeyboard($lang));
+    }
+
+    /**
+     * Returns true only when text/voice really looks like a medicine or schedule entry
+     * (prevents conversational phrases like "nima gap" or "seni kim yaratgan" from becoming medicine cards).
+     */
+    private function looksLikeNaturalMedicine(string $text): bool
+    {
+        if (MedicineDictionary::hasKnownMedicine($text)) {
+            return true;
+        }
+        $hasScheduleCue = preg_match('/\d{1,2}[:.]\d{2}|\b(?:soat|ertalab|kechqurun|tushda|har\s+kuni|toq\s+kun|juft\s+kun|dam\s+olish|dush|sesh|chorsh|paysh|juma|shanba|yaksh|tabletka|kapsula|dona|mahal|marta|kun\b|hafta|oy\b|утром|вечером|каждый|таблетк|дней|daily|tablet|pill)\b/ui', $text) === 1;
+        if ($hasScheduleCue) {
+            return true;
+        }
+        $wordCount = count(preg_split('/\s+/u', trim($text)) ?: []);
+        $looksLikeSentence = str_contains($text, '?')
+            || preg_match('/(?:man|yapman|yapti|yapmiz|bman|qoldim|ber\b|bering|ayt\b|ayting|to\'?plam|toplam|qarshi|kerak|bormi|qanday|qaysi|nima|kim\s+yarat|muallif|yaratuvch|soat\s+necha|assalom|salom|rahmat|raxmat|tashakkur|yordam|zerik|latifa|hazil|anekdot|fakt|topishmoq|charchad|xafaman|xayrli|isming|yoshin|qayerda|uylangan|robot|qalays|yaxshimis|choy|ovqat|kofe|men\s+|кто\s+|что\s+|как\s+|привет|спасибо|помощь|скучн|шутк|факт|загадк|устал|грустн|дай\b|список|против|хочу|болит|who\s+|what\s+|how\s+|hello|hi\b|thank|help|bored|joke|fact|riddle|tired|sad|give\s+me)/ui', $text) === 1;
+        return $wordCount <= 2 && !$looksLikeSentence;
     }
 
     /**
@@ -294,17 +304,25 @@ final class BotHandler
         ]);
     }
 
-    private function askForPatientName(int $chatId, bool $isFirstTime): void
+    private function askForPatientName(int $chatId, bool $isFirstTime, string $lang = 'uz'): void
     {
         $this->setState($chatId, 'awaiting_name', []);
         $prompt = $isFirstTime
-            ? "2️⃣ <b>Ismingizni yozing</b> (eslatmalarda sizni shu ism bilan chaqiraman):"
-            : "Yangi ismni kiriting (masalan: <code>Karim aka</code> yoki <code>Malika</code>):";
+            ? match ($lang) {
+                'ru' => '2️⃣ <b>Напишите ваше имя</b> (я буду обращаться к вам по имени в напоминаниях):',
+                'en' => '2️⃣ <b>Type your name</b> (I’ll address you by name in reminders):',
+                default => '2️⃣ <b>Ismingizni yozing</b> (eslatmalarda sizni shu ism bilan chaqiraman):',
+            }
+            : match ($lang) {
+                'ru' => 'Введите новое имя (например: <code>Карим</code> или <code>Малика</code>):',
+                'en' => 'Enter a new name (e.g. <code>Karim</code> or <code>Malika</code>):',
+                default => 'Yangi ismni kiriting (masalan: <code>Karim aka</code> yoki <code>Malika</code>):',
+            };
 
         $this->telegram->sendMessage(
             $chatId,
             $prompt,
-            $isFirstTime ? ['remove_keyboard' => true] : $this->cancelKeyboard()
+            $isFirstTime ? ['remove_keyboard' => true] : $this->cancelKeyboard($lang)
         );
     }
 
@@ -340,6 +358,10 @@ final class BotHandler
 
             case 'awaiting_phone':
                 $phone = preg_replace('/[^\d+]/', '', trim($text)) ?? '';
+                if (preg_match('/^\d{9}$/', $phone)) {
+                    // Local Uzbek mobile number like 901234567 -> +998901234567
+                    $phone = '+998' . $phone;
+                }
                 if (!preg_match('/^\+?\d{7,15}$/', $phone)) {
                     $this->telegram->sendMessage($chatId, 'To‘g‘ri telefon raqam kiriting (masalan: <code>+998901234567</code>) yoki «📱 Raqamimni yuborish» tugmasini bosing.');
                     return;
@@ -351,7 +373,7 @@ final class BotHandler
                     ->execute([':p' => $phone, ':now' => Support::nowUtc(), ':id' => $user['id']]);
                 $user['phone'] = $phone;
                 if (empty($user['patient_name'])) {
-                    $this->askForPatientName($chatId, true);
+                    $this->askForPatientName($chatId, true, $this->userLang($user));
                     return;
                 }
                 $this->clearState($chatId);
@@ -359,7 +381,22 @@ final class BotHandler
                 return;
 
             case 'awaiting_name':
+                $lang = $this->userLang($user);
                 $name = preg_replace('/\s+/u', ' ', trim($text)) ?? '';
+                // Don't save greetings/questions like "nima gap" or "seni kim yaratgan" as patient_name!
+                $isGreetingOrQ = str_contains($name, '?')
+                    || preg_match('/^(?:assalom\w*|salom\b|privet\b|привет\b|hello\b|hi\b|nima\s+gap|qalays\w*|seni\s+kim|kim\s+yarat|yordam\b|rahmat\b|raxmat\b|спасибо\b)/ui', $name) === 1
+                    || count(preg_split('/\s+/u', $name) ?: []) > 4;
+                if ($isGreetingOrQ) {
+                    $chatReply = BotAssistant::reply($name, '', $lang, (string) ($user['timezone'] ?? $this->defaultTimezone));
+                    $reask = match ($lang) {
+                        'ru' => "\n\n2️⃣ <b>Напишите ваше имя</b> (например: <code>Алишер</code> или <code>Малика</code>):",
+                        'en' => "\n\n2️⃣ <b>Please type your name</b> (e.g. <code>Ali</code> or <code>Sarah</code>):",
+                        default => "\n\n2️⃣ <b>Ismingizni yozing</b> (masalan: <code>Abdulvohid</code> yoki <code>Malika</code>):",
+                    };
+                    $this->telegram->sendMessage($chatId, $chatReply . $reask);
+                    return;
+                }
                 if (mb_strlen($name, 'UTF-8') < 2 || mb_strlen($name, 'UTF-8') > 100) {
                     $this->telegram->sendMessage($chatId, 'Iltimos, to‘g‘ri ism kiriting (2 dan 100 belgigacha).');
                     return;
@@ -377,13 +414,27 @@ final class BotHandler
                 $escaped = Support::escape($name);
                 $this->telegram->sendMessage(
                     $chatId,
-                    "✅ Tayyor, <b>{$escaped}</b>!\n\nEndi <b>💊 Dori qo‘shish</b> tugmasini bosing yoki <b>🎙 ovozli xabar</b> yuboring:",
-                    $this->mainMenuKeyboard($this->userLang($user))
+                    match ($lang) {
+                        'ru' => "✅ Готово, <b>{$escaped}</b>!\n\nТеперь нажмите <b>💊 Добавить лекарство</b> или отправьте <b>🎙 голосовое сообщение</b>:",
+                        'en' => "✅ All set, <b>{$escaped}</b>!\n\nNow tap <b>💊 Add medicine</b> or send a <b>🎙 voice message</b>:",
+                        default => "✅ Tayyor, <b>{$escaped}</b>!\n\nEndi <b>💊 Dori qo‘shish</b> tugmasini bosing yoki <b>🎙 ovozli xabar</b> yuboring:",
+                    },
+                    $this->mainMenuKeyboard($lang)
                 );
                 return;
 
             case 'med_title':
                 $title = preg_replace('/\s+/u', ' ', trim($text)) ?? '';
+                if (preg_match('/^(?:assalom\w*|salom\b|privet\b|привет\b|hello\b|hi\b|nima\s+gap|qalays\w*|seni\s+kim|kim\s+yarat|rahmat\b|raxmat\b|спасибо\b)$/ui', $title) === 1 || str_contains($title, '?')) {
+                    $lang = $this->userLang($user);
+                    $this->clearState($chatId);
+                    $this->telegram->sendMessage(
+                        $chatId,
+                        BotAssistant::reply($title, (string) ($user['patient_name'] ?? ''), $lang, (string) ($user['timezone'] ?? $this->defaultTimezone)),
+                        $this->mainMenuKeyboard($lang)
+                    );
+                    return;
+                }
                 if (mb_strlen($title, 'UTF-8') < 2 || mb_strlen($title, 'UTF-8') > 180) {
                     $this->telegram->sendMessage($chatId, 'Dori nomi 2 dan 180 belgigacha bo‘lishi kerak. Qaytadan yozing:');
                     return;
@@ -706,7 +757,8 @@ final class BotHandler
 
             case 'awaiting_caregiver':
                 $clean = trim($text);
-                if ($clean === '0' || mb_strtolower($clean, 'UTF-8') === 'o‘chirish') {
+                $lowerClean = str_replace(['‘', '’', 'ʻ', 'ʼ', '`'], "'", mb_strtolower($clean, 'UTF-8'));
+                if (in_array($lowerClean, ['0', "o'chirish", 'ochirish', 'o‘chirish', 'off', 'delete', 'выключить', 'убрать'], true)) {
                     $this->pdo->prepare('UPDATE users SET caregiver_chat_id = NULL, updated_at = :now WHERE id = :id')
                         ->execute([':now' => Support::nowUtc(), ':id' => (int) $user['id']]);
                     $this->clearState($chatId);
@@ -1165,7 +1217,7 @@ final class BotHandler
         $medTitles = is_array($medItems)
             ? implode(', ', array_map(static fn (array $m): string => (string) ($m['title'] ?? ''), $medItems))
             : 'Dori';
-        $lang = (string) ($user['lang'] ?? 'uz');
+        $lang = $this->userLang($user);
 
         $result = $this->applyReminderAction($log, $action, $name, $medTitles, $lang, $nowUtc);
         if (!$result['ok']) {
@@ -1194,8 +1246,10 @@ final class BotHandler
         $titlesEsc = Support::escape($medTitles);
 
         if ($action === 'taken') {
+            // Atomic transition prevents double stock decrement on rapid double-taps
             $upd = $this->pdo->prepare(
-                'UPDATE reminder_logs SET status = :status, next_retry_at_utc = NULL, confirmed_at_utc = :confirmed, updated_at_utc = :now WHERE id = :id'
+                "UPDATE reminder_logs SET status = :status, next_retry_at_utc = NULL, confirmed_at_utc = :confirmed, updated_at_utc = :now
+                 WHERE id = :id AND status <> 'taken'"
             );
             $upd->execute([
                 ':status' => 'taken',
@@ -1204,26 +1258,36 @@ final class BotHandler
                 ':id' => $logId,
             ]);
 
-            $snapshot = json_decode((string) $log['medications_snapshot'], true);
-            $lowAlerts = Support::decrementStockFromSnapshot(
-                $this->pdo,
-                (int) $log['user_id'],
-                is_array($snapshot) ? $snapshot : []
-            );
             $alertText = '';
-            foreach ($lowAlerts as $al) {
-                $t = Support::escape($al['title']);
-                $alertText .= $lang === 'ru'
-                    ? "\n\n⚠️ <b>Заканчивается:</b> {$t} (осталось {$al['stock_count']} шт., ~{$al['days_left']} дн.)"
-                    : "\n\n⚠️ <b>Dori tugayapti:</b> {$t} ({$al['stock_count']} dona qoldi, ~{$al['days_left']} kunlik)";
+            if ($upd->rowCount() > 0) {
+                $snapshot = json_decode((string) $log['medications_snapshot'], true);
+                $lowAlerts = Support::decrementStockFromSnapshot(
+                    $this->pdo,
+                    (int) $log['user_id'],
+                    is_array($snapshot) ? $snapshot : []
+                );
+                foreach ($lowAlerts as $al) {
+                    $t = Support::escape($al['title']);
+                    $alertText .= match ($lang) {
+                        'ru' => "\n\n⚠️ <b>Заканчивается:</b> {$t} (осталось {$al['stock_count']} шт., ~{$al['days_left']} дн.)",
+                        'en' => "\n\n⚠️ <b>Running low:</b> {$t} ({$al['stock_count']} left, ~{$al['days_left']} days)",
+                        default => "\n\n⚠️ <b>Dori tugayapti:</b> {$t} ({$al['stock_count']} dona qoldi, ~{$al['days_left']} kunlik)",
+                    };
+                }
             }
 
             return [
                 'ok' => true,
-                'toast' => $lang === 'ru' ? 'Отмечено! Будьте здоровы!' : 'Barakalla! Sog‘ bo‘ling!',
-                'message' => ($lang === 'ru'
-                    ? "✅ Отлично, <b>{$escapedName}</b>!\n\n<b>{$titlesEsc}</b> ({$schedTime}) отмечено как принятое. Будьте здоровы!"
-                    : "✅ Barakalla, <b>{$escapedName}</b>!\n\n<b>{$titlesEsc}</b> ({$schedTime}) ichilgani belgilandi. Sog‘ bo‘ling!") . $alertText,
+                'toast' => match ($lang) {
+                    'ru' => 'Отмечено! Будьте здоровы!',
+                    'en' => 'Marked as taken! Stay healthy!',
+                    default => 'Barakalla! Sog‘ bo‘ling!',
+                },
+                'message' => (match ($lang) {
+                    'ru' => "✅ Отлично, <b>{$escapedName}</b>!\n\n<b>{$titlesEsc}</b> ({$schedTime}) отмечено как принятое. Будьте здоровы!",
+                    'en' => "✅ Great job, <b>{$escapedName}</b>!\n\n<b>{$titlesEsc}</b> ({$schedTime}) marked as taken. Stay healthy!",
+                    default => "✅ Barakalla, <b>{$escapedName}</b>!\n\n<b>{$titlesEsc}</b> ({$schedTime}) ichilgani belgilandi. Sog‘ bo‘ling!",
+                }) . $alertText,
             ];
         }
 
@@ -1233,7 +1297,11 @@ final class BotHandler
             if ($snoozeCount > 2) {
                 return [
                     'ok' => false,
-                    'toast' => $lang === 'ru' ? 'Можно отложить максимум 2 раза.' : 'Maksimal 2 marta kechiktirish mumkin.',
+                    'toast' => match ($lang) {
+                        'ru' => 'Можно отложить максимум 2 раза.',
+                        'en' => 'You can snooze at most 2 times.',
+                        default => 'Maksimal 2 marta kechiktirish mumkin.',
+                    },
                     'message' => '',
                 ];
             }
@@ -1250,10 +1318,16 @@ final class BotHandler
             ]);
             return [
                 'ok' => true,
-                'toast' => $lang === 'ru' ? "Напомню через {$snoozeMin} мин" : "{$snoozeMin} daqiqadan keyin eslataman",
-                'message' => $lang === 'ru'
-                    ? "⏰ Хорошо, <b>{$escapedName}</b>! Напомню принять <b>{$titlesEsc}</b> через {$snoozeMin} минут."
-                    : "⏰ Xo‘p, <b>{$escapedName}</b>! <b>{$titlesEsc}</b> ni ichishni {$snoozeMin} daqiqadan keyin yana eslataman.",
+                'toast' => match ($lang) {
+                    'ru' => "Напомню через {$snoozeMin} мин",
+                    'en' => "I'll remind you in {$snoozeMin} min",
+                    default => "{$snoozeMin} daqiqadan keyin eslataman",
+                },
+                'message' => match ($lang) {
+                    'ru' => "⏰ Хорошо, <b>{$escapedName}</b>! Напомню принять <b>{$titlesEsc}</b> через {$snoozeMin} минут.",
+                    'en' => "⏰ Okay, <b>{$escapedName}</b>! I’ll remind you to take <b>{$titlesEsc}</b> in {$snoozeMin} minutes.",
+                    default => "⏰ Xo‘p, <b>{$escapedName}</b>! <b>{$titlesEsc}</b> ni ichishni {$snoozeMin} daqiqadan keyin yana eslataman.",
+                },
             ];
         }
 
@@ -1269,10 +1343,16 @@ final class BotHandler
             ]);
             return [
                 'ok' => true,
-                'toast' => $lang === 'ru' ? 'Отмечено как пропущенное' : 'Ichilmadi deb belgilandi',
-                'message' => $lang === 'ru'
-                    ? "❌ <b>{$escapedName}</b>, <b>{$titlesEsc}</b> ({$schedTime}) — отмечено как не принято."
-                    : "❌ <b>{$escapedName}</b>, <b>{$titlesEsc}</b> ({$schedTime}) — bugun ichilmadi deb belgilandi.",
+                'toast' => match ($lang) {
+                    'ru' => 'Отмечено как пропущенное',
+                    'en' => 'Marked as skipped',
+                    default => 'Ichilmadi deb belgilandi',
+                },
+                'message' => match ($lang) {
+                    'ru' => "❌ <b>{$escapedName}</b>, <b>{$titlesEsc}</b> ({$schedTime}) — отмечено как не принято.",
+                    'en' => "❌ <b>{$escapedName}</b>, <b>{$titlesEsc}</b> ({$schedTime}) — marked as skipped.",
+                    default => "❌ <b>{$escapedName}</b>, <b>{$titlesEsc}</b> ({$schedTime}) — bugun ichilmadi deb belgilandi.",
+                },
             ];
         }
 
@@ -1830,7 +1910,7 @@ final class BotHandler
     private function handleVoiceMessage(array $user, array $message): void
     {
         $chatId = (int) $user['telegram_chat_id'];
-        $lang = (string) ($user['lang'] ?? 'uz');
+        $lang = $this->userLang($user);
 
         if (!$this->stt->isConfigured()) {
             $this->telegram->sendMessage(
@@ -1839,7 +1919,7 @@ final class BotHandler
                 . ".env fayliga kamida bitta kalit qo‘shing:\n"
                 . "• <code>UZBEKVOICE_API_KEY=...</code> (o‘zbekcha/ruscha STT)\n"
                 . "• va/yoki <code>GEMINI_API_KEY=...</code> yoki <code>OPENAI_API_KEY=...</code>",
-                empty($user['patient_name']) ? ['remove_keyboard' => true] : $this->mainMenuKeyboard()
+                empty($user['patient_name']) ? ['remove_keyboard' => true] : $this->mainMenuKeyboard($lang)
             );
             return;
         }
@@ -1961,11 +2041,24 @@ final class BotHandler
             return;
         }
 
-        // 6) Voice time reply for pending quick-schedule card
+        // 6) Voice replies for active wizard steps (times / course / edits)
+        if ($state !== null && in_array($state['step'], ['med_times', 'med_course', 'med_edit_time', 'med_edit_course'], true)) {
+            if ($statusMsgId > 0) {
+                $this->telegram->editMessageText($chatId, $statusMsgId, sprintf('🎙 <i>«%s»</i>', Support::escape($transcript)));
+            }
+            $this->handleStateInput($user, $state['step'], $state['payload'], $transcript);
+            return;
+        }
+
+        // 7) Voice time reply for pending quick-schedule card
         if ($state !== null && $state['step'] === 'voice_recipe_times') {
             $parsedTimes = $this->extractTimesWithAiFallback($transcript, $lang);
             if ($parsedTimes === []) {
-                $txt = sprintf("🎙 <i>%s</i>\n\n⏰ Vaqtni tushuna olmadim. Masalan: <code>09:00, 21:00</code> yoki <code>ertalab 9 da</code> deb ayting.", Support::escape($transcript));
+                $txt = match ($lang) {
+                    'ru' => sprintf("🎙 <i>%s</i>\n\n⏰ Не понял время. Скажите например: <code>09:00, 21:00</code> или <code>утром в 9</code>.", Support::escape($transcript)),
+                    'en' => sprintf("🎙 <i>%s</i>\n\n⏰ Couldn’t parse the time. Say e.g. <code>09:00, 21:00</code> or <code>9 am</code>.", Support::escape($transcript)),
+                    default => sprintf("🎙 <i>%s</i>\n\n⏰ Vaqtni tushuna olmadim. Masalan: <code>09:00, 21:00</code> yoki <code>ertalab 9 da</code> deb ayting.", Support::escape($transcript)),
+                };
                 if ($statusMsgId > 0) {
                     $this->telegram->editMessageText($chatId, $statusMsgId, $txt);
                 } else {
@@ -1977,23 +2070,58 @@ final class BotHandler
             return;
         }
 
+        // 8) Prevent conversational voice phrases ("nima gap", "seni kim yaratgan") from becoming fake medicine cards!
+        if (!$this->looksLikeNaturalMedicine($transcript)) {
+            $pendingLog = $this->findLatestPendingReminder((int) $user['id']);
+            if ($pendingLog !== null && $this->tryHandleNaturalInput($user, $transcript, true, $statusMsgId)) {
+                return;
+            }
+            $chatReply = BotAssistant::reply(
+                $transcript,
+                (string) ($user['patient_name'] ?? ''),
+                $lang,
+                (string) ($user['timezone'] ?? $this->defaultTimezone)
+            );
+            $full = sprintf("🎙 <i>«%s»</i>\n\n%s", Support::escape($transcript), $chatReply);
+            if ($statusMsgId > 0) {
+                $this->telegram->editMessageText($chatId, $statusMsgId, $full);
+            } else {
+                $this->telegram->sendMessage($chatId, $full, empty($user['patient_name']) ? ['remove_keyboard' => true] : $this->mainMenuKeyboard($lang));
+            }
+            return;
+        }
+
         if ($this->tryHandleNaturalInput($user, $transcript, true, $statusMsgId)) {
             return;
         }
 
-        $fallbackTxt = sprintf(
-            "🎙 <b>Siz aytdingiz:</b> «%s»\n\n"
-            . "Retsept kiritish uchun dori nomi, kunlari va vaqtini ayting.\n"
-            . "<i>Namuna: «Kardiomagnil 1 ta tabletka ovqatdan keyin, har kuni ertalab 9 da va kechqurun 9 da»</i>",
-            Support::escape($transcript)
-        );
+        $fallbackTxt = match ($lang) {
+            'ru' => sprintf(
+                "🎙 <b>Вы сказали:</b> «%s»\n\n"
+                . "Чтобы добавить рецепт, назовите лекарство, дни и время.\n"
+                . "<i>Пример: «Кардиомагнил 1 таблетка после еды, каждый день утром в 9 и вечером в 9»</i>",
+                Support::escape($transcript)
+            ),
+            'en' => sprintf(
+                "🎙 <b>You said:</b> “%s”\n\n"
+                . "To add a prescription, say the medicine name, days and time.\n"
+                . "<i>Example: “Aspirin 1 tablet after meal, every day at 9 am and 9 pm”</i>",
+                Support::escape($transcript)
+            ),
+            default => sprintf(
+                "🎙 <b>Siz aytdingiz:</b> «%s»\n\n"
+                . "Retsept kiritish uchun dori nomi, kunlari va vaqtini ayting.\n"
+                . "<i>Namuna: «Kardiomagnil 1 ta tabletka ovqatdan keyin, har kuni ertalab 9 da va kechqurun 9 da»</i>",
+                Support::escape($transcript)
+            ),
+        };
         if ($statusMsgId > 0) {
             $this->telegram->editMessageText($chatId, $statusMsgId, $fallbackTxt);
         } else {
             $this->telegram->sendMessage(
                 $chatId,
                 $fallbackTxt,
-                empty($user['patient_name']) ? ['remove_keyboard' => true] : $this->mainMenuKeyboard()
+                empty($user['patient_name']) ? ['remove_keyboard' => true] : $this->mainMenuKeyboard($lang)
             );
         }
     }
@@ -2019,10 +2147,12 @@ final class BotHandler
             $nameEsc = Support::escape((string) ($user['patient_name'] ?? 'foydalanuvchi'));
 
             if ($action === 'sos') {
-                $sosMsg = $lang === 'ru'
-                    ? "🆘 <b>Внимание, {$nameEsc}!</b>\n\nЕсли вы плохо себя чувствуете, немедленно позвоните на номер <b>103</b> (скорая помощь) и свяжитесь с близкими!"
-                    : "🆘 <b>Diqqat, {$nameEsc}!</b>\n\nO‘zingizni yomon his qilayotgan bo‘lsangiz, zudlik bilan <b>103</b> tez yordam raqamiga qo‘ng‘iroq qiling va yaqinlaringizga xabar bering!";
-                $this->telegram->sendMessage($chatId, $sosMsg, $this->mainMenuKeyboard());
+                $sosMsg = match ($lang) {
+                    'ru' => "🆘 <b>Внимание, {$nameEsc}!</b>\n\nЕсли вы плохо себя чувствуете, немедленно позвоните на номер <b>103</b> (скорая помощь) и свяжитесь с близкими!",
+                    'en' => "🆘 <b>Attention, {$nameEsc}!</b>\n\nIf you feel unwell, call emergency services <b>103</b> immediately and contact your family!",
+                    default => "🆘 <b>Diqqat, {$nameEsc}!</b>\n\nO‘zingizni yomon his qilayotgan bo‘lsangiz, zudlik bilan <b>103</b> tez yordam raqamiga qo‘ng‘iroq qiling va yaqinlaringizga xabar bering!",
+                };
+                $this->telegram->sendMessage($chatId, $sosMsg, $this->mainMenuKeyboard($lang));
                 return true;
             }
 
@@ -2034,7 +2164,7 @@ final class BotHandler
                 $res = $this->applyReminderAction($pendingLog, $action, $nameEsc, $medTitles, $lang, Support::nowUtc());
                 if ($res['ok']) {
                     $prefix = $fromVoice ? sprintf("🎙 <i>«%s»</i>\n\n", Support::escape($text)) : '';
-                    $this->telegram->sendMessage($chatId, $prefix . $res['message'], $this->mainMenuKeyboard());
+                    $this->telegram->sendMessage($chatId, $prefix . $res['message'], $this->mainMenuKeyboard($lang));
                     return true;
                 }
             }
@@ -2277,21 +2407,23 @@ final class BotHandler
             $this->telegram->answerCallbackQuery($callbackId);
             $this->telegram->sendMessage(
                 $chatId,
-                $lang === 'ru'
-                    ? sprintf("✏️ Напишите правильное название лекарства (вместо <b>%s</b>):", Support::escape($oldTitle))
-                    : sprintf("✏️ To‘g‘ri dori nomini yozing (<b>%s</b> o‘rniga):", Support::escape($oldTitle)),
-                $this->cancelKeyboard()
+                match ($lang) {
+                    'ru' => sprintf("✏️ Напишите правильное название лекарства (вместо <b>%s</b>):", Support::escape($oldTitle)),
+                    'en' => sprintf("✏️ Type the correct medicine name (instead of <b>%s</b>):", Support::escape($oldTitle)),
+                    default => sprintf("✏️ To‘g‘ri dori nomini yozing (<b>%s</b> o‘rniga):", Support::escape($oldTitle)),
+                },
+                $this->cancelKeyboard($lang)
             );
             return;
         }
 
         if ($action === 'cancel') {
             $this->clearState($chatId);
-            $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Отменено' : 'Bekor qilindi');
+            $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Отменено' : ($lang === 'en' ? 'Cancelled' : 'Bekor qilindi'));
             $this->telegram->editMessageText(
                 $chatId,
                 $messageId,
-                $lang === 'ru' ? '❌ Рецепт отменён.' : '❌ Retsept bekor qilindi.'
+                $lang === 'ru' ? '❌ Рецепт отменён.' : ($lang === 'en' ? '❌ Prescription cancelled.' : '❌ Retsept bekor qilindi.')
             );
             return;
         }
@@ -2309,20 +2441,23 @@ final class BotHandler
                     'days' => $med['weekdays'] ?? [1, 2, 3, 4, 5, 6, 7],
                     'times' => $med['times'],
                     'stock_count' => $med['stock_count'] ?? null,
+                    'course_days' => $med['course_days'] ?? null,
                 ]);
                 $savedCount++;
             }
 
             $this->clearState($chatId);
-            $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Сохранено!' : 'Saqlandi!');
-            $doneMsg = $lang === 'ru'
-                ? sprintf("✅ <b>Сохранено лекарств: %d.</b>\n\nНапомню вовремя, называя вас по имени!", $savedCount)
-                : sprintf("✅ <b>%d ta dori jadvali saqlandi!</b>\n\nBelgilangan vaqtlarda ismingizni aytib eslataman.", $savedCount);
+            $this->telegram->answerCallbackQuery($callbackId, $lang === 'ru' ? 'Сохранено!' : ($lang === 'en' ? 'Saved!' : 'Saqlandi!'));
+            $doneMsg = match ($lang) {
+                'ru' => sprintf("✅ <b>Сохранено лекарств: %d.</b>\n\nНапомню вовремя, называя вас по имени!", $savedCount),
+                'en' => sprintf("✅ <b>Saved %d medicine(s).</b>\n\nI’ll remind you on time, addressing you by name!", $savedCount),
+                default => sprintf("✅ <b>%d ta dori jadvali saqlandi!</b>\n\nBelgilangan vaqtlarda ismingizni aytib eslataman.", $savedCount),
+            };
             $this->telegram->editMessageText($chatId, $messageId, $doneMsg);
             $this->telegram->sendMessage(
                 $chatId,
-                $lang === 'ru' ? 'Главное меню:' : 'Asosiy menyu:',
-                $this->mainMenuKeyboard()
+                $lang === 'ru' ? 'Главное меню:' : ($lang === 'en' ? 'Main menu:' : 'Asosiy menyu:'),
+                $this->mainMenuKeyboard($lang)
             );
         }
     }
@@ -3593,10 +3728,12 @@ final class BotHandler
             return (array) $stmt->fetch();
         }
 
-        if ($username !== null && $username !== $user['telegram_username']) {
-            $upd = $this->pdo->prepare('UPDATE users SET telegram_username = :uname, last_seen_at = :now, updated_at = :now WHERE id = :id');
-            $upd->execute([':uname' => $username, ':now' => $now, ':id' => $user['id']]);
-            $user['telegram_username'] = $username;
+        if (($username !== null && $username !== $user['telegram_username']) || (int) ($user['is_active'] ?? 1) === 0) {
+            $nextUname = $username !== null ? $username : $user['telegram_username'];
+            $upd = $this->pdo->prepare('UPDATE users SET telegram_username = :uname, is_active = 1, last_seen_at = :now, updated_at = :now WHERE id = :id');
+            $upd->execute([':uname' => $nextUname, ':now' => $now, ':id' => $user['id']]);
+            $user['telegram_username'] = $nextUname;
+            $user['is_active'] = 1;
             $user['last_seen_at'] = $now;
         } else {
             // Update last_seen_at at most once every 5 minutes so admin panel shows real activity without extra DB writes
