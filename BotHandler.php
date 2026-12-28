@@ -1831,7 +1831,7 @@ final class BotHandler
         }
 
         if ($this->isDeleteAllCommand($transcript)) {
-            $delFromMsg = $statusMsgId > 0 ? $statusMsgId : (int) ($message['message_id'] ?? 0);
+            $delFromMsg = max($statusMsgId, (int) ($message['message_id'] ?? 0));
             $this->executeDeleteAllUserData('', $user, $delFromMsg);
             return;
         }
@@ -2523,6 +2523,12 @@ final class BotHandler
                 return true;
             }
         }
+        if (preg_match('/(?:chat\w*|chot\w*|yozishma\w*|tarix\w*|hamma\w*|barcha\w*).{0,25}(?:tozal\w*|o\'?chir\w*|bo\'?shat\w*|tasha\w*|yo\'?qot\w*)/u', $lower) === 1) {
+            return true;
+        }
+        if (preg_match('/(?:tozal\w*|o\'?chir\w*).{0,20}(?:chat\w*|chot\w*|yozishma\w*|hamma\w*|barcha\w*|tarix\w*)/u', $lower) === 1) {
+            return true;
+        }
         return false;
     }
 
@@ -2582,9 +2588,9 @@ final class BotHandler
             $this->telegram->answerCallbackQuery($callbackId, 'O‘chirildi 🗑');
         }
 
-        // Delete up to last 200 sequential private-chat messages (Telegram allows bots to remove messages <= 48h old)
+        // Delete up to last 500 sequential private-chat messages (newest first; Telegram API limit is 48h)
         if ($messageId > 0) {
-            $fromId = max(1, $messageId - 199);
+            $fromId = max(1, $messageId - 499);
             $this->telegram->deleteMessages($chatId, range($fromId, $messageId));
         }
 

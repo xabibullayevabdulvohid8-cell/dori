@@ -396,14 +396,46 @@ final class TelegramClient
         if ($ids === []) {
             return;
         }
+        // Delete newest messages first so we stop cleanly when reaching Telegram's 48h boundary
+        rsort($ids);
         foreach (array_chunk($ids, 100) as $chunk) {
             try {
                 $this->request('deleteMessages', [
                     'chat_id' => $chatId,
                     'message_ids' => $chunk,
                 ], 8);
+                continue;
             } catch (RuntimeException) {
-                // Messages older than 48h or already deleted are safely skipped
+                // One old (>48h) or already-deleted ID can fail the whole 100-item batch — retry in smaller chunks
+            }
+            $consecutiveFails = 0;
+            foreach (array_chunk($chunk, 10) as $sub) {
+                try {
+                    $this->request('deleteMessages', [
+                        'chat_id' => $chatId,
+                        'message_ids' => $sub,
+                    ], 6);
+                    $consecutiveFails = 0;
+                    continue;
+                } catch (RuntimeException) {
+                }
+                foreach ($sub as $singleId) {
+                    try {
+                        $this->request('deleteMessage', [
+                            'chat_id' => $chatId,
+                            'message_id' => $singleId,
+                        ], 5);
+                        $consecutiveFails = 0;
+                    } catch (RuntimeException $e) {
+                        $msg = $e->getMessage();
+                        if (str_contains($msg, "can't be deleted")) {
+                            $consecutiveFails++;
+                            if ($consecutiveFails >= 8) {
+                                return; // Reached Telegram's 48h deletion limit
+                            }
+                        }
+                    }
+                }
             }
         }
     }
