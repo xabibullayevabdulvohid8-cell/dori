@@ -1809,6 +1809,49 @@ final class BotHandler
         $transcript = $sttRes['text'];
         $state = $this->getState($chatId);
 
+        // 1) Resolve pending delete-all confirmation ("Ha" / "Yo'q")
+        if ($state !== null && $state['step'] === 'awaiting_confirm_delete') {
+            $delFromMsg = max($statusMsgId, (int) ($message['message_id'] ?? 0));
+            $this->handleDeleteConfirmReply($user, $transcript, $delFromMsg, $statusMsgId);
+            return;
+        }
+
+        // 2) Delete-all / clear-chat ALWAYS overrides ANY state (awaiting_name, voice_recipe_times, etc.)!
+        if ($this->isDeleteAllCommand($transcript)) {
+            $this->askConfirmDeleteAll($chatId, $lang, $statusMsgId);
+            return;
+        }
+
+        // 3) Voice cancel escapes any stuck wizard step cleanly
+        $lowerTr = mb_strtolower(trim($transcript), 'UTF-8');
+        if (preg_match('/^(?:bekor(?:\s+qil\w*)?|отмена|отменить|cancel)$/u', $lowerTr) === 1) {
+            $this->clearState($chatId);
+            $cancelled = $lang === 'ru' ? 'Отменено.' : ($lang === 'en' ? 'Cancelled.' : 'Amal bekor qilindi.');
+            if ($statusMsgId > 0) {
+                $this->telegram->editMessageText($chatId, $statusMsgId, sprintf("🎙 <i>«%s»</i>\n\n%s", Support::escape($transcript), $cancelled));
+            }
+            if (!empty($user['patient_name'])) {
+                $this->telegram->sendMessage($chatId, $this->afterSaveHint($lang), $this->mainMenuKeyboard($lang));
+            } else {
+                $this->askForPatientName($chatId, true);
+            }
+            return;
+        }
+
+        // 4) Symptom/illness OTC guide BEFORE state/recipe handlers (so "men girep bolib qoldim" is never saved as a name/time/medicine!)
+        $voiceAdvice = BotAssistant::matchSymptomAdvice($transcript, $lang);
+        if ($voiceAdvice !== null) {
+            $this->clearState($chatId);
+            $body = sprintf("🎙 <i>«%s»</i>\n\n%s", Support::escape($transcript), $voiceAdvice);
+            if ($statusMsgId > 0) {
+                $this->telegram->editMessageText($chatId, $statusMsgId, $body);
+            } else {
+                $this->telegram->sendMessage($chatId, $body, $this->mainMenuKeyboard($lang));
+            }
+            return;
+        }
+
+        // 5) Onboarding name by voice
         if ($state !== null && $state['step'] === 'awaiting_name') {
             if ($statusMsgId > 0) {
                 $this->telegram->editMessageText($chatId, $statusMsgId, sprintf('🎙 <i>«%s»</i>', Support::escape($transcript)));
@@ -1817,14 +1860,11 @@ final class BotHandler
             return;
         }
 
+        // 6) Voice time reply for pending quick-schedule card
         if ($state !== null && $state['step'] === 'voice_recipe_times') {
-            $parsedTimes = Support::parseTimesInput($transcript);
+            $parsedTimes = $this->extractTimesWithAiFallback($transcript, $lang);
             if ($parsedTimes === []) {
-                $parsed = $this->recipeParser->parse($transcript, $lang, false);
-                $parsedTimes = $parsed['medications'][0]['times'] ?? [];
-            }
-            if ($parsedTimes === []) {
-                $txt = sprintf("🎙 <i>%s</i>\n\n⏰ Vaqtni tushuna olmadim. Masalan: <code>09:00, 21:00</code> deb yozing.", Support::escape($transcript));
+                $txt = sprintf("🎙 <i>%s</i>\n\n⏰ Vaqtni tushuna olmadim. Masalan: <code>09:00, 21:00</code> yoki <code>ertalab 9 da</code> deb ayting.", Support::escape($transcript));
                 if ($statusMsgId > 0) {
                     $this->telegram->editMessageText($chatId, $statusMsgId, $txt);
                 } else {
@@ -1833,29 +1873,6 @@ final class BotHandler
                 return;
             }
             $this->attachTimesAndSendVoicePreview($user, $state['payload'], $parsedTimes, $statusMsgId);
-            return;
-        }
-
-        if ($state !== null && $state['step'] === 'awaiting_confirm_delete') {
-            $delFromMsg = max($statusMsgId, (int) ($message['message_id'] ?? 0));
-            $this->handleDeleteConfirmReply($user, $transcript, $delFromMsg, $statusMsgId);
-            return;
-        }
-
-        if ($this->isDeleteAllCommand($transcript)) {
-            $this->askConfirmDeleteAll($chatId, $lang, $statusMsgId);
-            return;
-        }
-
-        // Check symptom/illness OTC guide BEFORE natural recipe parsing!
-        $voiceAdvice = BotAssistant::matchSymptomAdvice($transcript, $lang);
-        if ($voiceAdvice !== null) {
-            $body = sprintf("🎙 <i>«%s»</i>\n\n%s", Support::escape($transcript), $voiceAdvice);
-            if ($statusMsgId > 0) {
-                $this->telegram->editMessageText($chatId, $statusMsgId, $body);
-            } else {
-                $this->telegram->sendMessage($chatId, $body, $this->mainMenuKeyboard($lang));
-            }
             return;
         }
 
@@ -2534,10 +2551,10 @@ final class BotHandler
                 return true;
             }
         }
-        if (preg_match('/(?:chat\w*|chot\w*|yozishma\w*|tarix\w*|hamma\w*|barcha\w*).{0,25}(?:tozal\w*|o\'?chir\w*|bo\'?shat\w*|tasha\w*|yo\'?qot\w*)/u', $lower) === 1) {
+        if (preg_match('/(?:chat\w*|chot\w*|yozishma\w*|tarix\w*|hamma\w*|barcha\w*).{0,25}(?:tozal\w*|o\'?ch[ia]?r\w*|bo\'?shat\w*|tasha\w*|yo\'?qot\w*)/u', $lower) === 1) {
             return true;
         }
-        if (preg_match('/(?:tozal\w*|o\'?chir\w*).{0,20}(?:chat\w*|chot\w*|yozishma\w*|hamma\w*|barcha\w*|tarix\w*)/u', $lower) === 1) {
+        if (preg_match('/(?:tozal\w*|o\'?ch[ia]?r\w*).{0,20}(?:chat\w*|chot\w*|yozishma\w*|hamma\w*|barcha\w*|tarix\w*)/u', $lower) === 1) {
             return true;
         }
         return false;
