@@ -86,6 +86,7 @@ final class ApiController
                 // Telegram Mini App endpoints (strictly isolated via HMAC-SHA256 verified X-Telegram-Init-Data)
                 $route === 'miniapp/dashboard' && $method === 'GET' => $this->miniappDashboard(),
                 $route === 'miniapp/medications' && $method === 'POST' => $this->miniappCreateMedication($input),
+                $route === 'miniapp/medications/update' && $method === 'POST' => $this->miniappUpdateMedication($input),
                 $route === 'miniapp/medications/toggle' && $method === 'POST' => $this->miniappToggleMedication($input),
                 $route === 'miniapp/medications/stock' && $method === 'POST' => $this->miniappUpdateStock($input),
                 $route === 'miniapp/medications/delete' && $method === 'POST' => $this->miniappDeleteMedication($input),
@@ -1383,7 +1384,7 @@ SQL;
             ? max(0, (int) $input['stock_count'])
             : null;
         $courseDays = isset($input['course_days']) && $input['course_days'] !== '' && (int) $input['course_days'] > 0
-            ? min(365, (int) $input['course_days'])
+            ? min(3650, (int) $input['course_days'])
             : null;
         $endDate = $courseDays !== null
             ? Support::userLocalNow((string) ($user['timezone'] ?? $this->defaultTimezone))->modify('+' . ($courseDays - 1) . ' days')->format('Y-m-d')
@@ -1407,6 +1408,94 @@ SQL;
                 ':now' => $now,
             ]);
             $medId = (int) $this->pdo->lastInsertId();
+            $tStmt = $this->pdo->prepare('INSERT INTO medication_times (medication_id, time_local) VALUES (:mid, :t)');
+            foreach ($timesList as $t) {
+                $tStmt->execute([':mid' => $medId, ':t' => $t]);
+            }
+            $this->pdo->commit();
+        } catch (Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['ok' => true, 'medication_id' => $medId];
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    private function miniappUpdateMedication(array $input): array
+    {
+        $user = $this->requireMiniappUser();
+        $uid = (int) $user['id'];
+        $medId = (int) ($input['medication_id'] ?? 0);
+        if ($medId <= 0) {
+            throw new ApiHttpException('Dori topilmadi', 404);
+        }
+        $chk = $this->pdo->prepare('SELECT id FROM medications WHERE id = :id AND user_id = :uid');
+        $chk->execute([':id' => $medId, ':uid' => $uid]);
+        if (!$chk->fetchColumn()) {
+            throw new ApiHttpException('Dori topilmadi', 404);
+        }
+
+        $title = trim((string) ($input['title'] ?? ''));
+        if ($title === '' || mb_strlen($title, 'UTF-8') > 180) {
+            throw new ApiHttpException('Dori nomi kiritilishi shart.', 422);
+        }
+        $dose = trim((string) ($input['dose_text'] ?? ''));
+        $days = Support::normalizeWeekdays(is_array($input['weekdays'] ?? null) ? $input['weekdays'] : [1, 2, 3, 4, 5, 6, 7]);
+        if ($days === []) {
+            $days = [1, 2, 3, 4, 5, 6, 7];
+        }
+        $rawTimes = $input['times'] ?? [];
+        $times = [];
+        if (is_array($rawTimes)) {
+            foreach ($rawTimes as $t) {
+                foreach (Support::parseTimesInput((string) $t) as $valid) {
+                    $times[$valid] = $valid;
+                }
+            }
+        } else {
+            foreach (Support::parseTimesInput((string) $rawTimes) as $valid) {
+                $times[$valid] = $valid;
+            }
+        }
+        $timesList = array_values($times);
+        sort($timesList);
+        if ($timesList === []) {
+            throw new ApiHttpException('Kamida 1 ta vaqt kiriting (masalan: 09:00).', 422);
+        }
+
+        $stockCount = isset($input['stock_count']) && $input['stock_count'] !== '' && $input['stock_count'] !== null
+            ? max(0, (int) $input['stock_count'])
+            : null;
+        $courseDays = isset($input['course_days']) && $input['course_days'] !== '' && $input['course_days'] !== null && (int) $input['course_days'] > 0
+            ? min(3650, (int) $input['course_days'])
+            : null;
+        $endDate = $courseDays !== null
+            ? Support::userLocalNow((string) ($user['timezone'] ?? $this->defaultTimezone))->modify('+' . ($courseDays - 1) . ' days')->format('Y-m-d')
+            : null;
+
+        $this->pdo->beginTransaction();
+        try {
+            $this->pdo->prepare(
+                'UPDATE medications SET title = :title, dose_text = :dose, weekdays_csv = :days, stock_count = :stock, course_days = :cdays, end_date = :edate, updated_at = :now
+                 WHERE id = :id AND user_id = :uid'
+            )->execute([
+                ':title' => $title,
+                ':dose' => $dose !== '' ? $dose : null,
+                ':days' => implode(',', $days),
+                ':stock' => $stockCount,
+                ':cdays' => $courseDays,
+                ':edate' => $endDate,
+                ':now' => Support::nowUtc(),
+                ':id' => $medId,
+                ':uid' => $uid,
+            ]);
+            $this->pdo->prepare('DELETE FROM medication_times WHERE medication_id = :mid')->execute([':mid' => $medId]);
             $tStmt = $this->pdo->prepare('INSERT INTO medication_times (medication_id, time_local) VALUES (:mid, :t)');
             foreach ($timesList as $t) {
                 $tStmt->execute([':mid' => $medId, ':t' => $t]);
@@ -1486,17 +1575,45 @@ SQL;
         $user = $this->requireMiniappUser();
         $uid = (int) $user['id'];
 
-        $patientName = array_key_exists('patient_name', $input) ? trim((string) $input['patient_name']) : (string) ($user['patient_name'] ?? '');
+        $patientName = array_key_exists('patient_name', $input)
+            ? mb_substr(trim((string) $input['patient_name']), 0, 100, 'UTF-8')
+            : (string) ($user['patient_name'] ?? '');
         $rawLang = (string) ($input['lang'] ?? $user['lang'] ?? 'uz');
         $lang = in_array($rawLang, ['uz', 'ru', 'en'], true) ? $rawLang : 'uz';
         $rawGender = (string) ($input['voice_gender'] ?? $user['voice_gender'] ?? 'auto');
         $gender = in_array($rawGender, ['auto', 'male', 'female'], true) ? $rawGender : 'auto';
 
-        $quietStart = isset($input['quiet_start']) && preg_match('/^\d{2}:\d{2}$/', (string) $input['quiet_start']) ? (string) $input['quiet_start'] : null;
-        $quietEnd = isset($input['quiet_end']) && preg_match('/^\d{2}:\d{2}$/', (string) $input['quiet_end']) ? (string) $input['quiet_end'] : null;
-        $caregiver = isset($input['caregiver_chat_id']) && preg_match('/^\d{5,15}$/', (string) $input['caregiver_chat_id'])
-            ? (int) $input['caregiver_chat_id']
-            : null;
+        $qsRaw = trim((string) ($input['quiet_start'] ?? ''));
+        $qeRaw = trim((string) ($input['quiet_end'] ?? ''));
+        $quietStart = null;
+        $quietEnd = null;
+        if ($qsRaw !== '') {
+            $parsedQs = Support::parseTimesInput($qsRaw);
+            if ($parsedQs === []) {
+                throw new ApiHttpException('Jim soat boshlanishini HH:MM formatda kiriting (masalan: 23:00).', 422);
+            }
+            $quietStart = $parsedQs[0];
+        }
+        if ($qeRaw !== '') {
+            $parsedQe = Support::parseTimesInput($qeRaw);
+            if ($parsedQe === []) {
+                throw new ApiHttpException('Jim soat tugashini HH:MM formatda kiriting (masalan: 07:00).', 422);
+            }
+            $quietEnd = $parsedQe[0];
+        }
+        if (($quietStart === null) !== ($quietEnd === null)) {
+            $quietStart = null;
+            $quietEnd = null;
+        }
+
+        $cgRaw = trim((string) ($input['caregiver_chat_id'] ?? ''));
+        $caregiver = null;
+        if ($cgRaw !== '') {
+            if (!preg_match('/^\d{5,15}$/', $cgRaw)) {
+                throw new ApiHttpException('Yaqin inson Telegram ID raqami noto‘g‘ri (5–15 ta raqam).', 422);
+            }
+            $caregiver = (int) $cgRaw;
+        }
 
         $this->pdo->prepare(
             'UPDATE users SET patient_name = :pname, lang = :lang, voice_gender = :vg, quiet_start = :qs, quiet_end = :qe, caregiver_chat_id = :cg, updated_at = :now WHERE id = :id'
@@ -1534,13 +1651,15 @@ SQL;
             throw new ApiHttpException('Eslatma topilmadi', 404);
         }
 
+        $wasTaken = ((string) ($log['status'] ?? '')) === 'taken';
         $status = $action === 'taken' ? 'taken' : 'skipped';
         $now = Support::nowUtc();
         $this->pdo->prepare(
             'UPDATE reminder_logs SET status = :st, next_retry_at_utc = NULL, confirmed_at_utc = :now, updated_at_utc = :now WHERE id = :id AND user_id = :uid'
         )->execute([':st' => $status, ':now' => $now, ':id' => $logId, ':uid' => (int) $user['id']]);
 
-        if ($status === 'taken') {
+        // Prevent double stock decrement if user taps "Ichdim" twice
+        if ($status === 'taken' && !$wasTaken) {
             $snap = json_decode((string) $log['medications_snapshot'], true);
             Support::decrementStockFromSnapshot($this->pdo, (int) $user['id'], is_array($snap) ? $snap : []);
         }
