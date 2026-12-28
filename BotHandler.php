@@ -402,8 +402,9 @@ final class BotHandler
                     }
                 }
 
-                // Default to every day automatically so user doesn't have to pick weekdays manually!
-                $payload['title'] = $title;
+                // Auto-correct spelling/capitalization (e.g. "parasitamol" -> "Paratsetamol")
+                $fixedTitle = MedicineDictionary::correctTitle($title);
+                $payload['title'] = $fixedTitle['title'];
                 $payload['dose_text'] = '';
                 $payload['days'] = $explicitDays !== [] ? $explicitDays : [1, 2, 3, 4, 5, 6, 7];
                 $payload['times'] = [];
@@ -3141,34 +3142,29 @@ final class BotHandler
         $times = is_array($payload['times'] ?? null) ? $payload['times'] : [];
         $timesText = $times === []
             ? match ($lang) {
-                'ru' => 'Не выбрано',
-                'en' => 'Not selected',
-                default => 'Hali tanlanmagan',
+                'ru' => 'пока не выбрано',
+                'en' => 'not selected yet',
+                default => 'hali tanlanmagan',
             }
             : implode(', ', $times);
         $days = Support::normalizeWeekdays($payload['days'] ?? [1, 2, 3, 4, 5, 6, 7]);
         $daysCsv = implode(',', $days !== [] ? $days : [1, 2, 3, 4, 5, 6, 7]);
         $daysLabel = Support::formatWeekdays($daysCsv, $lang);
+        $title = Support::escape((string) ($payload['title'] ?? ''));
 
         return match ($lang) {
-            'ru' => "⏰ <b>Во сколько принимать? (2/3)</b>\n\n"
-                . sprintf("💊 Лекарство: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
-                . sprintf("📅 Дни: <b>%s</b>\n", Support::escape($daysLabel))
-                . sprintf("⏰ Время: <b>%s</b>\n\n", Support::escape($timesText))
-                . "Выберите время ниже или напишите сами (например: <code>08:30</code> или <code>09:00, 21:00</code>).\n"
-                . 'Затем нажмите <b>«➡️ Далее»</b>:',
-            'en' => "⏰ <b>What time to take it? (2/3)</b>\n\n"
-                . sprintf("💊 Medicine: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
-                . sprintf("📅 Days: <b>%s</b>\n", Support::escape($daysLabel))
-                . sprintf("⏰ Times: <b>%s</b>\n\n", Support::escape($timesText))
-                . "Pick times below or type them (e.g. <code>08:30</code> or <code>09:00, 21:00</code>).\n"
-                . 'Then tap <b>“➡️ Next”</b>:',
-            default => "⏰ <b>Qaysi soatlarda ichiladi? (2/3)</b>\n\n"
-                . sprintf("💊 Dori: <b>%s</b>\n", Support::escape((string) ($payload['title'] ?? '')))
-                . sprintf("📅 Kunlar: <b>%s</b>\n", Support::escape($daysLabel))
-                . sprintf("⏰ Tanlangan vaqtlar: <b>%s</b>\n\n", Support::escape($timesText))
-                . "Pastdagi vaqtlardan tanlang yoki o‘zingiz yozib yuboring (masalan: <code>08:30</code> yoki <code>09:00, 21:00</code>).\n"
-                . 'So‘ngra <b>«➡️ Keyingi»</b> tugmasini bosing:',
+            'ru' => "⏰ <b>Во сколько принимать? · 2/3</b>\n\n"
+                . "💊 <b>{$title}</b>  •  📅 <b>" . Support::escape($daysLabel) . "</b>\n"
+                . '🕒 Выбрано: <b>' . Support::escape($timesText) . "</b>\n\n"
+                . 'Нажмите время ниже или напишите (<code>08:30, 20:30</code>):',
+            'en' => "⏰ <b>What time? · 2/3</b>\n\n"
+                . "💊 <b>{$title}</b>  •  📅 <b>" . Support::escape($daysLabel) . "</b>\n"
+                . '🕒 Selected: <b>' . Support::escape($timesText) . "</b>\n\n"
+                . 'Tap a time below or type (<code>08:30, 20:30</code>):',
+            default => "⏰ <b>Qaysi soatlarda ichiladi? · 2/3</b>\n\n"
+                . "💊 <b>{$title}</b>  •  📅 <b>" . Support::escape($daysLabel) . "</b>\n"
+                . '🕒 Tanlangan: <b>' . Support::escape($timesText) . "</b>\n\n"
+                . 'Kerakli vaqtga bosing yoki yozing (<code>08:30, 20:30</code>):',
         };
     }
 
@@ -3180,19 +3176,27 @@ final class BotHandler
     {
         $rows = $this->buildTimePeriodRows($selectedTimes, $pageStart, 'wtime');
 
-        $rows[] = [
-            ['text' => $lang === 'ru' ? '📅 Изменить дни' : ($lang === 'en' ? '📅 Change days' : '📅 Kunlarni o‘zgartirish'), 'callback_data' => 'wtime:days'],
+        $daysBtn = [
+            'text' => $lang === 'ru' ? '📅 Изменить дни' : ($lang === 'en' ? '📅 Change days' : '📅 Kunlarni o‘zgartirish'),
+            'callback_data' => 'wtime:days',
         ];
+        if ($selectedTimes !== []) {
+            $rows[] = [
+                $daysBtn,
+                ['text' => $lang === 'ru' ? '🧹 Сброс' : ($lang === 'en' ? '🧹 Clear' : '🧹 Tozalash'), 'callback_data' => 'wtime:clear'],
+            ];
+        } else {
+            $rows[] = [$daysBtn];
+        }
 
         $cnt = count($selectedTimes);
         $nextLabel = $lang === 'ru'
-            ? ($cnt > 0 ? "➡️ Далее ({$cnt})" : '➡️ Далее')
+            ? ($cnt > 0 ? "➡️ Далее ({$cnt}) →" : '➡️ Далее')
             : ($lang === 'en'
-                ? ($cnt > 0 ? "➡️ Next ({$cnt})" : '➡️ Next')
-                : ($cnt > 0 ? "➡️ Keyingi ({$cnt} ta)" : '➡️ Keyingi'));
+                ? ($cnt > 0 ? "➡️ Next ({$cnt}) →" : '➡️ Next')
+                : ($cnt > 0 ? "➡️ Keyingi ({$cnt} ta) →" : '➡️ Keyingi'));
 
         $rows[] = [
-            ['text' => $lang === 'ru' ? '🧹 Сбросить' : ($lang === 'en' ? '🧹 Clear' : '🧹 Tozalash'), 'callback_data' => 'wtime:clear'],
             ['text' => $nextLabel, 'callback_data' => 'wtime:save'],
         ];
 
@@ -3200,7 +3204,7 @@ final class BotHandler
     }
 
     /**
-     * Builds a 24-hour (00:00–23:30, 30-min steps) tabbed time picker + 2x/3x quick presets.
+     * Builds a clean 4x3 24-hour (00:00–23:30, 30-min steps) tabbed time picker + 2x/3x quick presets.
      *
      * @param array<int, string> $selectedTimes
      * @return array<int, array<int, array<string, string>>>
@@ -3211,13 +3215,13 @@ final class BotHandler
             $pageStart = 6;
         }
         $periods = [
-            0 => '00–05',
-            6 => '06–11',
-            12 => '12–17',
-            18 => '18–23',
+            0 => ['🌃', '00–05'],
+            6 => ['🌅', '06–11'],
+            12 => ['☀️', '12–17'],
+            18 => ['🌙', '18–23'],
         ];
         $tabRow = [];
-        foreach ($periods as $start => $label) {
+        foreach ($periods as $start => [$icon, $label]) {
             $hasSelected = false;
             foreach ($selectedTimes as $st) {
                 $h = (int) substr($st, 0, 2);
@@ -3226,7 +3230,7 @@ final class BotHandler
                     break;
                 }
             }
-            $txt = ($pageStart === $start ? '▾ ' : '') . $label . ($hasSelected ? '•' : '');
+            $txt = ($pageStart === $start ? '● ' : "{$icon} ") . $label . ($hasSelected ? '•' : '');
             $tabRow[] = ['text' => $txt, 'callback_data' => "{$prefix}:page:{$start}"];
         }
 
@@ -3236,20 +3240,23 @@ final class BotHandler
             foreach ([0, 30] as $m) {
                 $time = sprintf('%02d:%02d', $h, $m);
                 $chunk[] = [
-                    'text' => (in_array($time, $selectedTimes, true) ? '✅ ' : '') . $time,
+                    'text' => (in_array($time, $selectedTimes, true) ? '✓ ' : '') . $time,
                     'callback_data' => "{$prefix}:{$time}",
                 ];
-                if (count($chunk) === 3) {
+                if (count($chunk) === 4) {
                     $rows[] = $chunk;
                     $chunk = [];
                 }
             }
         }
+        if ($chunk !== []) {
+            $rows[] = $chunk;
+        }
 
         $rows[] = [
-            ['text' => '2× 09/21', 'callback_data' => "{$prefix}:p:09:00,21:00"],
-            ['text' => '3× 08/14/20', 'callback_data' => "{$prefix}:p:08:00,14:00,20:00"],
-            ['text' => '3× 09/15/21', 'callback_data' => "{$prefix}:p:09:00,15:00,21:00"],
+            ['text' => '⚡️ 2× 09/21', 'callback_data' => "{$prefix}:p:09:00,21:00"],
+            ['text' => '⚡️ 3× 08/14/20', 'callback_data' => "{$prefix}:p:08:00,14:00,20:00"],
+            ['text' => '⚡️ 3× 09/15/21', 'callback_data' => "{$prefix}:p:09:00,15:00,21:00"],
         ];
 
         return $rows;
