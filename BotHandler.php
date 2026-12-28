@@ -189,6 +189,17 @@ final class BotHandler
         }
 
         $state = $this->getState($chatId);
+
+        // Allow symptom/illness questions ("girebga qarshi dorilar toplamini ber", "men giribman") to escape non-confirm states!
+        if ($state !== null && !in_array($state['step'], ['awaiting_confirm_delete', 'awaiting_phone', 'awaiting_name'], true)) {
+            $escapeAdvice = BotAssistant::matchSymptomAdvice($text, $lang);
+            if ($escapeAdvice !== null) {
+                $this->clearState($chatId);
+                $this->telegram->sendMessage($chatId, $escapeAdvice, $this->mainMenuKeyboard($lang));
+                return;
+            }
+        }
+
         if ($state !== null) {
             $this->handleStateInput($user, $state['step'], $state['payload'], $text, (int) ($message['message_id'] ?? 0));
             return;
@@ -199,19 +210,27 @@ final class BotHandler
             return;
         }
 
-        // Check symptom/illness OTC guide BEFORE natural recipe parsing (so "men girep bolib qoldim" is never saved as a medicine!)
+        // 1) Check symptom/illness OTC guide FIRST (so "men giribman" / "girebga qarshi..." is never saved as a medicine!)
         $symptomAdvice = BotAssistant::matchSymptomAdvice($text, $lang);
         if ($symptomAdvice !== null) {
             $this->telegram->sendMessage($chatId, $symptomAdvice, $this->mainMenuKeyboard($lang));
             return;
         }
 
-        // Allow natural typed recipe or quick reply when idle (e.g. "Kardiomagnil har kuni 09:00 14 kun")
-        // Do NOT treat pure questions or fun chat ("zerikdim", "latifa", "seni kim yaratgan?") as medicine names!
-        $looksLikeQuestion = str_contains($text, '?')
-            || preg_match('/(?:kim\s+yarat|kim\s+yas|muallif|yaratuvch|egasi\s+kim|nima\s+qila\s+ol|sen\s+kimsan|qanday\s+ishla|soat\s+necha|qaysi\s+dori|nima\s+ichay|assalom|salom|rahmat|raxmat|tashakkur|yordam|zerik|latifa|hazil|anekdot|kulgi|fakt|topishmoq|charchad|xafaman|yolg\'?iz|xayrli|isming|yoshin|qayerda|uylangan|robot|nima\s+qilyaps|nima\s+yangilik|choy|ovqat|kofe|qalays|yaxshimis|кто\s+тебя|кто\s+создал|автор|что\s+ты\s+уме|как\s+работ|привет|спасибо|помощь|скучн|анекдот|шутк|факт|загадк|устал|грустн|доброе|спокойной|who\s+created|who\s+made|what\s+can\s+you|hello|hi|thank|help|bored|joke|funny|fact|riddle|tired|sad|good\s+morning|good\s+night)/ui', $text) === 1;
-        if (!$looksLikeQuestion && $this->tryHandleNaturalInput($user, $text, false)) {
-            return;
+        // 2) Only treat idle text as a medicine entry when it REALLY looks like a medicine/schedule:
+        //    - contains a known pharmacy medicine name, OR
+        //    - contains explicit schedule/time/dose cues, OR
+        //    - is a short 1-2 word non-sentence token without Uzbek sentence/question endings!
+        $hasKnownDrug = MedicineDictionary::hasKnownMedicine($text);
+        $hasScheduleCue = preg_match('/\d{1,2}[:.]\d{2}|\b(?:soat|ertalab|kechqurun|tushda|har\s+kuni|toq\s+kun|juft\s+kun|dam\s+olish|dush|sesh|chorsh|paysh|juma|shanba|yaksh|tabletka|kapsula|dona|mahal|marta|kun\b|hafta|oy\b|утром|вечером|каждый|таблетк|дней|daily|tablet|pill)\b/ui', $text) === 1;
+        $wordCount = count(preg_split('/\s+/u', trim($text)) ?: []);
+        $looksLikeSentence = str_contains($text, '?')
+            || preg_match('/(?:man|yapman|yapti|yapmiz|bman|qoldim|ber\b|bering|ayt\b|ayting|to\'?plam|toplam|qarshi|kerak|bormi|qanday|qaysi|nima|kim\s+yarat|muallif|yaratuvch|soat\s+necha|assalom|salom|rahmat|raxmat|tashakkur|yordam|zerik|latifa|hazil|anekdot|fakt|topishmoq|charchad|xafaman|xayrli|isming|yoshin|qayerda|uylangan|robot|qalays|yaxshimis|choy|ovqat|kofe|men\s+|кто\s+|что\s+|как\s+|привет|спасибо|помощь|скучн|шутк|факт|загадк|устал|грустн|дай\b|список|против|хочу|болит|who\s+|what\s+|how\s+|hello|hi\b|thank|help|bored|joke|fact|riddle|tired|sad|give\s+me)/ui', $text) === 1;
+
+        if ($hasKnownDrug || $hasScheduleCue || ($wordCount <= 2 && !$looksLikeSentence)) {
+            if ($this->tryHandleNaturalInput($user, $text, false)) {
+                return;
+            }
         }
 
         $reply = BotAssistant::reply(
@@ -345,6 +364,8 @@ final class BotHandler
                     $this->telegram->sendMessage($chatId, 'Iltimos, to‘g‘ri ism kiriting (2 dan 100 belgigacha).');
                     return;
                 }
+                // Capitalize first letter cleanly (e.g. "abdulvohid" -> "Abdulvohid")
+                $name = mb_strtoupper(mb_substr($name, 0, 1, 'UTF-8'), 'UTF-8') . mb_substr($name, 1, null, 'UTF-8');
                 $stmt = $this->pdo->prepare('UPDATE users SET patient_name = :name, updated_at = :now WHERE id = :id');
                 $stmt->execute([
                     ':name' => $name,

@@ -326,15 +326,31 @@ final class BotAssistant
             return null;
         }
 
-        // Skip if the user is clearly entering a scheduled medication (e.g. "Paratsetamol 09:00 har kuni 7 kun")
+        // Skip ONLY if the user is clearly entering a scheduled medication (e.g. "Paratsetamol 09:00 har kuni 7 kun")
         $looksLikeRecipe = preg_match('/\b\d{1,2}[:.]\d{2}\b|\b(?:dush|sesh|chorsh|paysh|juma|shanba|yaksh|har\s+kuni|toq\s+kun|juft\s+kun|dam\s+olish|ertalab\s+\d|kechqurun\s+\d|soat\s+\d|tabletka|dona|понед|вторн|сред|четв|пятн|субб|воскр|каждый\s+день|daily)\b/ui', $lower) === 1;
-        if ($looksLikeRecipe) {
+        if ($looksLikeRecipe && !preg_match('/(?:qarshi|to\'?plam|toplam|qaysi\s+dori|nima\s+ich|tavsiya|против|какие\s+лекарств)/ui', $lower)) {
             return null;
         }
 
+        // Broad check: normalize doubled consonants / swapped vowels for Uzbek typos (e.g. "giribman" -> matches "girib")
+        $fuzzy = preg_replace('/(.)\1+/u', '$1', $lower) ?? $lower;
+        $fuzzy = str_replace(['p', 'e'], ['b', 'i'], $fuzzy);
+
         $catalog = self::symptomCatalog();
         foreach ($catalog as $entry) {
-            if (!self::matchesAny($lower, $entry['keywords'])) {
+            $matched = self::matchesAny($lower, $entry['keywords']);
+            if (!$matched) {
+                $normKws = array_map(static function (string $kw): string {
+                    $k = preg_replace('/(.)\1+/u', '$1', mb_strtolower($kw, 'UTF-8')) ?? $kw;
+                    return str_replace(['p', 'e'], ['b', 'i'], $k);
+                }, $entry['keywords']);
+                // Only match multi-letter (4+) stems fuzzily to avoid false positives
+                $normKws = array_values(array_filter($normKws, static fn (string $k): bool => mb_strlen($k, 'UTF-8') >= 4));
+                if ($normKws !== []) {
+                    $matched = self::matchesAny($fuzzy, $normKws);
+                }
+            }
+            if (!$matched) {
                 continue;
             }
             $loc = $entry[$lang] ?? $entry['uz'];
@@ -399,7 +415,7 @@ final class BotAssistant
             [
                 'urgent' => true,
                 'keywords' => [
-                    'yuragim og', 'yurak og', 'kokrak og', "ko'krak og", 'yurak sanch', 'yurak tez ur', 'aritmiya', 'infarkt', 'insult',
+                    'yuragim', 'yurak og', 'kokrak og', "ko'krak og", 'yurak sanch', 'yurak tez ur', 'aritmiya', 'infarkt', 'insult',
                     'болит сердце', 'боль в груди', 'инфаркт', 'инсульт', 'сердцебиение',
                     'chest pain', 'heart attack', 'stroke', 'heart pain',
                 ],
@@ -457,12 +473,13 @@ final class BotAssistant
                 ],
             ],
 
-            // 1) Gripp / Shamollash / ORVI
+            // 1) Gripp / Shamollash / ORVI (covers all Uzbek/Russian/English typos like girib, girip, grib, girep, gireb, giribman!)
             [
                 'keywords' => [
-                    'gripp', 'girep', 'gireb', 'grip', 'grepp', 'orvi', 'shamolladim', 'shomolladim', 'shamollash', 'sovuq otdi', 'tumov', 'aksincha',
-                    'грипп', 'орви', 'простуд', 'простудил', 'насморк', 'гриип',
-                    'flu', 'cold', 'influenza', 'runny nose',
+                    'gripp', 'girep', 'gireb', 'girip', 'girib', 'grib', 'grip', 'grepp', 'gerip', 'gerep', 'gribb', 'grpp',
+                    'orvi', 'shamol', 'shomol', 'sovuq otdi', "sovuq o'tdi", 'tumov', 'maza yo', 'mazam yo', 'ogrib qol', "og'rib qol",
+                    'грипп', 'орви', 'простуд', 'насморк', 'гриип', 'грип', 'заболел',
+                    'flu', 'cold', 'influenza', 'runny nose', 'sick',
                 ],
                 'uz' => [
                     'title' => '🤧 <b>Gripp / Shamollash (ORVI)</b>',
@@ -580,7 +597,7 @@ final class BotAssistant
 
             // 5) Headache / Migraine
             [
-                'keywords' => ['boshim og', 'bosh og', 'boshogri', 'migren', 'miya og', 'болит голова', 'головная боль', 'мигрень', 'headache', 'migraine'],
+                'keywords' => ['boshim', 'bosh og', 'boshogri', 'migren', 'miya og', 'болит голова', 'головная боль', 'мигрень', 'headache', 'migraine'],
                 'uz' => [
                     'title' => '🤕 <b>Bosh og‘rig‘i / Migren</b>',
                     'meds' => [
@@ -629,7 +646,7 @@ final class BotAssistant
 
             // 7) Stomach ache / Gastritis / Heartburn
             [
-                'keywords' => ['oshqozon', 'gastrit', 'jigildon', "jig'ildon", 'kislota', 'qorin og', 'qornim og', 'meda og', 'желудок', 'гастрит', 'изжога', 'болит живот', 'stomach', 'heartburn', 'gastritis'],
+                'keywords' => ['oshqozon', 'gastrit', 'jigildon', "jig'ildon", 'kislota', 'qorin og', 'qornim', 'meda og', 'желудок', 'гастрит', 'изжога', 'болит живот', 'stomach', 'heartburn', 'gastritis'],
                 'uz' => [
                     'title' => '🔥 <b>Oshqozon og‘rig‘i / Gastrit / Jig‘ildon qaynashi</b>',
                     'meds' => [
@@ -719,7 +736,7 @@ final class BotAssistant
 
             // 11) Toothache
             [
-                'keywords' => ['tishim og', 'tish og', 'milk og', 'болит зуб', 'зубная боль', 'toothache', 'tooth pain'],
+                'keywords' => ['tishim', 'tish og', 'milk og', 'болит зуб', 'зубная боль', 'toothache', 'tooth pain'],
                 'uz' => [
                     'title' => '🦷 <b>Tish og‘rig‘i</b>',
                     'meds' => ['<b>Ibuprofen / Nurofen</b> — og‘riq va yallig‘lanishga', '<b>Ketanov / Ketorol</b> — kuchli og‘riqda (faqat vaqtinchalik!)', '<b>Nimesil</b> — qisqa muddatga'],
@@ -739,7 +756,7 @@ final class BotAssistant
 
             // 12) Back / Joint / Muscle pain
             [
-                'keywords' => ['belim og', 'bel og', 'bogim', "bo'g'im", 'tizza og', 'mushak og', 'boyin og', "bo'yin og", 'болит спина', 'поясница', 'сустав', 'мышц', 'back pain', 'joint pain', 'muscle pain'],
+                'keywords' => ['belim', 'bel og', 'bogim', "bo'g'im", 'tizza og', 'mushak og', 'boyin og', "bo'yin og", 'болит спина', 'поясница', 'сустав', 'мышц', 'back pain', 'joint pain', 'muscle pain'],
                 'uz' => [
                     'title' => '🦴 <b>Bel / Bo‘g‘im / Mushak og‘rig‘i</b>',
                     'meds' => [
