@@ -156,6 +156,7 @@ final class TelegramClient
     {
         $res = $this->request('getUpdates', [
             'offset' => $offset,
+            'limit' => 100,
             'timeout' => $timeout,
             'allowed_updates' => ['message', 'callback_query'],
         ], $timeout + 5);
@@ -386,7 +387,143 @@ final class TelegramClient
     }
 
     /**
+     * Sends many Telegram text messages concurrently via curl_multi in safe rate-limited chunks,
+     * so 100+ reminders due at the same minute deliver in seconds instead of blocking sequentially.
+     *
+     * @param array<int|string, array{chat_id: int|string, text: string, reply_markup?: array<string, mixed>|null}> $jobs
+     * @return array<int|string, array{ok: bool, message_id: int, error_code: int, description: string, retry_after: int}>
+     */
+    public function sendMessagesParallel(array $jobs, int $chunkSize = 15): array
+    {
+        $results = [];
+        if ($jobs === []) {
+            return $results;
+        }
+        $chunkSize = max(1, min(25, $chunkSize));
+
+        if (!function_exists('curl_multi_init') || count($jobs) === 1) {
+            foreach ($jobs as $key => $job) {
+                try {
+                    $res = $this->sendMessage($job['chat_id'], $job['text'], $job['reply_markup'] ?? null);
+                    $results[$key] = [
+                        'ok' => true,
+                        'message_id' => (int) ($res['result']['message_id'] ?? 0),
+                        'error_code' => 0,
+                        'description' => '',
+                        'retry_after' => 0,
+                    ];
+                } catch (RuntimeException $e) {
+                    $code = preg_match('/\((\d{3})\)/', $e->getMessage(), $m) ? (int) $m[1] : 0;
+                    $results[$key] = [
+                        'ok' => false,
+                        'message_id' => 0,
+                        'error_code' => $code,
+                        'description' => $e->getMessage(),
+                        'retry_after' => 0,
+                    ];
+                }
+            }
+            return $results;
+        }
+
+        $chunks = array_chunk($jobs, $chunkSize, true);
+        foreach ($chunks as $chunkIndex => $chunk) {
+            $mh = curl_multi_init();
+            $handles = [];
+            foreach ($chunk as $key => $job) {
+                $payload = [
+                    'chat_id' => $job['chat_id'],
+                    'text' => $job['text'],
+                    'parse_mode' => 'HTML',
+                    'disable_web_page_preview' => true,
+                ];
+                if (!empty($job['reply_markup'])) {
+                    $payload['reply_markup'] = $job['reply_markup'];
+                }
+                $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                if ($json === false) {
+                    $results[$key] = ['ok' => false, 'message_id' => 0, 'error_code' => 0, 'description' => 'JSON encode error', 'retry_after' => 0];
+                    continue;
+                }
+                $ch = curl_init($this->apiBase . 'sendMessage');
+                if ($ch === false) {
+                    $results[$key] = ['ok' => false, 'message_id' => 0, 'error_code' => 0, 'description' => 'cURL init failed', 'retry_after' => 0];
+                    continue;
+                }
+                $opts = [
+                    CURLOPT_POST => true,
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_HTTPHEADER => ['Content-Type: application/json; charset=utf-8'],
+                    CURLOPT_POSTFIELDS => $json,
+                    CURLOPT_CONNECTTIMEOUT => 4,
+                    CURLOPT_TIMEOUT => 10,
+                    CURLOPT_ENCODING => '',
+                    CURLOPT_TCP_NODELAY => 1,
+                    CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+                ];
+                if (defined('CURL_HTTP_VERSION_2_0')) {
+                    $opts[CURLOPT_HTTP_VERSION] = CURL_HTTP_VERSION_2_0;
+                }
+                curl_setopt_array($ch, $opts);
+                curl_multi_add_handle($mh, $ch);
+                $handles[$key] = $ch;
+            }
+
+            $active = null;
+            do {
+                $status = curl_multi_exec($mh, $active);
+                if ($active) {
+                    curl_multi_select($mh, 0.25);
+                }
+            } while ($active && $status === CURLM_OK);
+
+            foreach ($handles as $key => $ch) {
+                $errno = curl_errno($ch);
+                $err = curl_error($ch);
+                $raw = (string) curl_multi_getcontent($ch);
+                curl_multi_remove_handle($mh, $ch);
+                curl_close($ch);
+
+                if ($errno !== 0) {
+                    $results[$key] = ['ok' => false, 'message_id' => 0, 'error_code' => 0, 'description' => 'cURL: ' . $err, 'retry_after' => 0];
+                    continue;
+                }
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded) && !empty($decoded['ok'])) {
+                    $results[$key] = [
+                        'ok' => true,
+                        'message_id' => (int) ($decoded['result']['message_id'] ?? 0),
+                        'error_code' => 0,
+                        'description' => '',
+                        'retry_after' => 0,
+                    ];
+                } else {
+                    $code = is_array($decoded) ? (int) ($decoded['error_code'] ?? 0) : 0;
+                    $desc = is_array($decoded) ? (string) ($decoded['description'] ?? 'Unknown error') : $raw;
+                    $retryAfter = is_array($decoded) ? (int) ($decoded['parameters']['retry_after'] ?? 0) : 0;
+                    $results[$key] = [
+                        'ok' => false,
+                        'message_id' => 0,
+                        'error_code' => $code,
+                        'description' => sprintf('Telegram API error (%d): %s', $code, $desc),
+                        'retry_after' => max(0, $retryAfter),
+                    ];
+                }
+            }
+            curl_multi_close($mh);
+
+            // Gentle pace between chunks (~25 msg/sec max) so Telegram never throttles us with 429
+            if ($chunkIndex < count($chunks) - 1) {
+                usleep(550000);
+            }
+        }
+
+        return $results;
+    }
+
+    /**
      * Deletes up to 100 message IDs at once in a chat (Telegram ignores missing IDs and skips messages > 48h old).
+     * Hard 4-second wall-clock budget prevents one user's clear-chat from ever freezing other users.
      *
      * @param array<int, int> $messageIds
      */
@@ -396,35 +533,45 @@ final class TelegramClient
         if ($ids === []) {
             return;
         }
+        $deadline = microtime(true) + 4.0;
         // Delete newest messages first so we stop cleanly when reaching Telegram's 48h boundary
         rsort($ids);
         foreach (array_chunk($ids, 100) as $chunk) {
+            if (microtime(true) >= $deadline) {
+                return;
+            }
             try {
                 $this->request('deleteMessages', [
                     'chat_id' => $chatId,
                     'message_ids' => $chunk,
-                ], 8);
+                ], 4);
                 continue;
             } catch (RuntimeException) {
                 // One old (>48h) or already-deleted ID can fail the whole 100-item batch — retry in smaller chunks
             }
             $consecutiveFails = 0;
             foreach (array_chunk($chunk, 10) as $sub) {
+                if (microtime(true) >= $deadline) {
+                    return;
+                }
                 try {
                     $this->request('deleteMessages', [
                         'chat_id' => $chatId,
                         'message_ids' => $sub,
-                    ], 6);
+                    ], 3);
                     $consecutiveFails = 0;
                     continue;
                 } catch (RuntimeException) {
                 }
                 foreach ($sub as $singleId) {
+                    if (microtime(true) >= $deadline) {
+                        return;
+                    }
                     try {
                         $this->request('deleteMessage', [
                             'chat_id' => $chatId,
                             'message_id' => $singleId,
-                        ], 5);
+                        ], 3);
                         $consecutiveFails = 0;
                     } catch (RuntimeException $e) {
                         $msg = $e->getMessage();

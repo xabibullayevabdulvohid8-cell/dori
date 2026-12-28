@@ -139,7 +139,8 @@ final class VoiceCallService
         string $text,
         string $lang = 'uz',
         string $gender = 'female',
-        ?string $storageDir = null
+        ?string $storageDir = null,
+        bool $allowGenerate = true
     ): ?array {
         $root = $storageDir ?? (dirname(__DIR__) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'tts');
         if (!is_dir($root) && !mkdir($root, 0775, true) && !is_dir($root)) {
@@ -173,7 +174,11 @@ final class VoiceCallService
         $mp3Path = $root . DIRECTORY_SEPARATOR . $hash . '.mp3';
 
         if (is_file($mp3Path) && filesize($mp3Path) > 512) {
-            return ['hash' => $hash, 'path' => $mp3Path, 'voice' => $voice, 'gender' => $isMale ? 'male' : 'female'];
+            return ['hash' => $hash, 'path' => $mp3Path, 'voice' => $voice, 'gender' => $isMale ? 'male' : 'female', 'cached' => true];
+        }
+
+        if (!$allowGenerate) {
+            return null;
         }
 
         $pythonBin = $this->findPythonBinary();
@@ -254,7 +259,37 @@ final class VoiceCallService
             return null;
         }
 
-        return ['hash' => $hash, 'path' => $mp3Path, 'voice' => $voice, 'gender' => $isMale ? 'male' : 'female'];
+        // Lightly prune old TTS cache files (~1% of generations) so disk never fills up under many users
+        if (random_int(1, 100) === 1) {
+            $this->pruneTtsCache($root);
+        }
+
+        return ['hash' => $hash, 'path' => $mp3Path, 'voice' => $voice, 'gender' => $isMale ? 'male' : 'female', 'cached' => false];
+    }
+
+    private function pruneTtsCache(string $dir, int $maxAgeSec = 604800, int $maxFiles = 300): void
+    {
+        $files = @glob($dir . DIRECTORY_SEPARATOR . '*.mp3') ?: [];
+        if ($files === []) {
+            return;
+        }
+        $now = time();
+        $kept = [];
+        foreach ($files as $file) {
+            $mtime = @filemtime($file) ?: 0;
+            if (($now - $mtime) > $maxAgeSec) {
+                @unlink($file);
+            } else {
+                $kept[$file] = $mtime;
+            }
+        }
+        if (count($kept) > $maxFiles) {
+            asort($kept);
+            $removeCount = count($kept) - $maxFiles;
+            foreach (array_slice(array_keys($kept), 0, $removeCount) as $oldFile) {
+                @unlink($oldFile);
+            }
+        }
     }
 
     private function findPythonBinary(): ?string

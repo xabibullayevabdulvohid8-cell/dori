@@ -38,5 +38,8 @@ RUN mkdir -p /app/src /app/database /app/deploy /app/admin-web/src/styles /app/s
 
 EXPOSE 8080
 
-# Starts resilient auto-restarting Telegram bot loop + web/API server bound to Render $PORT
-CMD ["/bin/sh", "-c", "(while true; do php /app/bot.php; echo '[DoriBot] restarted in 3s'; sleep 3; done) & exec php -S 0.0.0.0:${PORT:-8080} /app/router.php"]
+# Starts 3 isolated auto-restarting processes so users NEVER freeze each other:
+# 1) fast polling bot (--no-scheduler) for instant replies & button taps
+# 2) dedicated parallel reminder scheduler (--loop) with curl_multi bursts
+# 3) multi-worker PHP web server (PHP_CLI_SERVER_WORKERS=3) for concurrent Mini App & API
+CMD ["/bin/sh", "-c", "(while true; do php /app/bot.php --no-scheduler; echo '[DoriBot] restarted in 3s'; sleep 3; done) & (while true; do php /app/scheduler.php --loop; echo '[Scheduler] restarted in 3s'; sleep 3; done) & PHP_CLI_SERVER_WORKERS=3 exec php -S 0.0.0.0:${PORT:-8080} /app/router.php"]

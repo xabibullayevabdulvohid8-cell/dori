@@ -60,7 +60,9 @@ final class Database
         $pdo->exec('PRAGMA foreign_keys = ON;');
         $pdo->exec('PRAGMA journal_mode = WAL;');
         $pdo->exec('PRAGMA synchronous = NORMAL;');
-        $pdo->exec('PRAGMA busy_timeout = 5000;');
+        $pdo->exec('PRAGMA temp_store = MEMORY;');
+        $pdo->exec('PRAGMA cache_size = -16000;');
+        $pdo->exec('PRAGMA busy_timeout = 10000;');
 
         self::ensureSqliteSchema($pdo);
         self::$pdo = $pdo;
@@ -124,6 +126,7 @@ CREATE TABLE IF NOT EXISTS medication_times (
 
 CREATE INDEX IF NOT EXISTS idx_med_times_med ON medication_times (medication_id);
 CREATE INDEX IF NOT EXISTS idx_med_times_time ON medication_times (time_local);
+CREATE INDEX IF NOT EXISTS idx_med_times_time_med ON medication_times (time_local, medication_id);
 
 CREATE TABLE IF NOT EXISTS reminder_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -147,6 +150,7 @@ CREATE TABLE IF NOT EXISTS reminder_logs (
 CREATE INDEX IF NOT EXISTS idx_reminder_retry ON reminder_logs (status, next_retry_at_utc);
 CREATE INDEX IF NOT EXISTS idx_reminder_date_status ON reminder_logs (scheduled_date, status);
 CREATE INDEX IF NOT EXISTS idx_reminder_user_date ON reminder_logs (user_id, scheduled_date, status);
+CREATE INDEX IF NOT EXISTS idx_reminder_logs_created ON reminder_logs (created_at_utc);
 CREATE INDEX IF NOT EXISTS idx_users_active ON users (is_active);
 
 CREATE TABLE IF NOT EXISTS call_logs (

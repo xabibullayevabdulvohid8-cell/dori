@@ -60,12 +60,14 @@ try {
     error_log('[DoriBot] Startup warning: ' . $e->getMessage());
 }
 
+$inlineScheduler = !in_array('--no-scheduler', $argv ?? [], true)
+    && \DoriBot\Env::get('DISABLE_INLINE_SCHEDULER', '0') !== '1';
 $offset = getStoredOffset($pdo);
 $lastSchedulerTick = 0;
 $lastSchedulerMinute = '';
 $consecutiveErrors = 0;
 
-echo "[DoriBot] Ishga tushdi (@dori_time_bot). To‘xtatish uchun Ctrl+C bosing.\n";
+echo "[DoriBot] Ishga tushdi (@dori_time_bot)" . ($inlineScheduler ? '' : ' [fast polling mode]') . ". To‘xtatish uchun Ctrl+C bosing.\n";
 
 while (true) {
     try {
@@ -89,20 +91,22 @@ while (true) {
             storeOffset($pdo, $offset);
         }
 
-        // Run scheduler immediately on each new minute, or every 20s for retries
-        $curMinute = gmdate('Y-m-d H:i');
-        if ($curMinute !== $lastSchedulerMinute || (time() - $lastSchedulerTick) >= 20) {
-            $stats = $scheduler->runOnce();
-            $lastSchedulerTick = time();
-            $lastSchedulerMinute = $curMinute;
-            if (($stats['sent'] + $stats['retried'] + $stats['missed']) > 0) {
-                echo sprintf(
-                    "[%s] Eslatmalar: yuborildi=%d, qayta=%d, javobsiz=%d\n",
-                    date('Y-m-d H:i:s'),
-                    $stats['sent'],
-                    $stats['retried'],
-                    $stats['missed']
-                );
+        // Run inline scheduler only when no dedicated scheduler.php --loop worker is running
+        if ($inlineScheduler) {
+            $curMinute = gmdate('Y-m-d H:i');
+            if ($curMinute !== $lastSchedulerMinute || (time() - $lastSchedulerTick) >= 20) {
+                $stats = $scheduler->runOnce();
+                $lastSchedulerTick = time();
+                $lastSchedulerMinute = $curMinute;
+                if (($stats['sent'] + $stats['retried'] + $stats['missed']) > 0) {
+                    echo sprintf(
+                        "[%s] Eslatmalar: yuborildi=%d, qayta=%d, javobsiz=%d\n",
+                        date('Y-m-d H:i:s'),
+                        $stats['sent'],
+                        $stats['retried'],
+                        $stats['missed']
+                    );
+                }
             }
         }
     } catch (Throwable $e) {

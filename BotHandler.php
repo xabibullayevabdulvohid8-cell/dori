@@ -1387,10 +1387,21 @@ final class BotHandler
         };
         $this->telegram->sendMessage($chatId, $header, $this->mainMenuKeyboard($lang));
 
-        $timeStmt = $this->pdo->prepare('SELECT time_local FROM medication_times WHERE medication_id = :mid ORDER BY time_local ASC');
+        // Batch-fetch all medication times in 1 query (eliminates N+1 slowdown for users with many meds)
+        $medIds = array_map(static fn (array $m): int => (int) $m['id'], $meds);
+        $timesByMed = [];
+        if ($medIds !== []) {
+            $in = implode(',', array_fill(0, count($medIds), '?'));
+            $timeStmt = $this->pdo->prepare(
+                "SELECT medication_id, time_local FROM medication_times WHERE medication_id IN ({$in}) ORDER BY time_local ASC"
+            );
+            $timeStmt->execute($medIds);
+            foreach ($timeStmt->fetchAll() as $tr) {
+                $timesByMed[(int) $tr['medication_id']][] = (string) $tr['time_local'];
+            }
+        }
         foreach ($meds as $idx => $med) {
-            $timeStmt->execute([':mid' => $med['id']]);
-            $times = array_column($timeStmt->fetchAll(), 'time_local');
+            $times = $timesByMed[(int) $med['id']] ?? [];
             $built = $this->buildMedicationCard($med, $times, $lang);
             $this->telegram->sendMessage(
                 $chatId,

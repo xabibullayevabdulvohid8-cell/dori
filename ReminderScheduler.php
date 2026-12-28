@@ -197,7 +197,9 @@ final class ReminderScheduler
             'UPDATE reminder_logs SET telegram_message_id = :mid WHERE id = :id'
         );
 
-        $sentCount = 0;
+        // Phase 1: Atomically claim all due slots FIRST before doing any network I/O
+        $claimed = [];
+        $jobs = [];
         foreach ($dueByUser as $bundle) {
             $checkStmt->execute([
                 ':uid' => $bundle['user_id'],
@@ -231,32 +233,75 @@ final class ReminderScheduler
             $lang = (string) ($bundle['lang'] ?? 'uz');
             $text = Support::buildReminderMessage($bundle['patient_name'], $bundle['items'], 1, false, $lang);
 
-            try {
-                $res = $this->telegram->sendMessage(
-                    $bundle['chat_id'],
-                    $text,
-                    Support::reminderKeyboard($logId, $lang)
-                );
-                $msgId = (int) ($res['result']['message_id'] ?? 0);
-                if ($msgId > 0) {
-                    $updMsgStmt->execute([':mid' => $msgId, ':id' => $logId]);
+            $claimed[$logId] = $bundle;
+            $jobs[$logId] = [
+                'chat_id' => $bundle['chat_id'],
+                'text' => $text,
+                'reply_markup' => Support::reminderKeyboard($logId, $lang),
+            ];
+        }
+
+        if ($jobs === []) {
+            return 0;
+        }
+
+        // Phase 2: Send ALL text reminders concurrently in safe chunks of 15 (via curl_multi)
+        // so 100+ reminders due at the same minute land within seconds!
+        $results = $this->telegram->sendMessagesParallel($jobs, 15);
+        $updBlockedStmt = $this->pdo->prepare('UPDATE reminder_logs SET status = :st, next_retry_at_utc = NULL, updated_at_utc = :now WHERE id = :id');
+        $updDeactivateStmt = $this->pdo->prepare('UPDATE users SET is_active = 0, updated_at = :now WHERE id = :uid');
+        $updRetryFastStmt = $this->pdo->prepare('UPDATE reminder_logs SET attempt_no = 0, next_retry_at_utc = :nr, updated_at_utc = :now WHERE id = :id');
+
+        $sentCount = 0;
+        $voiceQueue = [];
+        foreach ($results as $logId => $res) {
+            $bundle = $claimed[$logId];
+            if ($res['ok']) {
+                if ($res['message_id'] > 0) {
+                    $updMsgStmt->execute([':mid' => $res['message_id'], ':id' => $logId]);
                 }
-                $this->trySendVoiceReminder($bundle['chat_id'], $bundle['patient_name'], $bundle['items'], $lang, (string) ($bundle['voice_gender'] ?? 'auto'));
+                $voiceQueue[] = $bundle;
                 $sentCount++;
-            } catch (Throwable $e) {
-                $errMsg = $e->getMessage();
-                error_log('[DoriBot] Failed to send reminder #' . $logId . ': ' . $errMsg);
-                if (str_contains($errMsg, '(403)') || stripos($errMsg, 'bot was blocked') !== false || stripos($errMsg, 'user is deactivated') !== false) {
-                    // User blocked/deactivated the bot — stop retrying and don't falsely alert caregiver
-                    $this->pdo->prepare('UPDATE reminder_logs SET status = :st, next_retry_at_utc = NULL, updated_at_utc = :now WHERE id = :id')
-                        ->execute([':st' => 'missed', ':now' => Support::nowUtc(), ':id' => $logId]);
-                    $this->pdo->prepare('UPDATE users SET is_active = 0, updated_at = :now WHERE id = :uid')
-                        ->execute([':now' => Support::nowUtc(), ':uid' => $bundle['user_id']]);
-                } else {
-                    // Transient network/API failure — retry quickly in 1 minute
-                    $this->pdo->prepare('UPDATE reminder_logs SET attempt_no = 0, next_retry_at_utc = :nr, updated_at_utc = :now WHERE id = :id')
-                        ->execute([':nr' => gmdate('Y-m-d H:i:s', time() + 60), ':now' => Support::nowUtc(), ':id' => $logId]);
-                }
+                continue;
+            }
+
+            $errMsg = $res['description'];
+            $errCode = $res['error_code'];
+            error_log('[DoriBot] Failed to send reminder #' . $logId . ': ' . $errMsg);
+            if ($errCode === 403 || str_contains($errMsg, '(403)') || stripos($errMsg, 'bot was blocked') !== false || stripos($errMsg, 'user is deactivated') !== false) {
+                $updBlockedStmt->execute([':st' => 'missed', ':now' => Support::nowUtc(), ':id' => $logId]);
+                $updDeactivateStmt->execute([':now' => Support::nowUtc(), ':uid' => $bundle['user_id']]);
+            } else {
+                // Respect Telegram 429 retry_after when provided, otherwise retry in 1 minute
+                $retryDelay = max(60, $res['retry_after'] + 5);
+                $updRetryFastStmt->execute([':nr' => gmdate('Y-m-d H:i:s', time() + $retryDelay), ':now' => Support::nowUtc(), ':id' => $logId]);
+            }
+        }
+
+        // Phase 3: Send AI voice reminders WITHOUT choking CPU/time on bursts (100+ users at 09:00)
+        // Cached MP3s send quickly (capped during huge bursts so next minute never slips); fresh Python TTS is capped per tick.
+        $isBurst = count($voiceQueue) > 10;
+        $freshTtsBudget = $isBurst ? 0 : Env::getInt('MAX_SYNC_TTS_PER_TICK', 3);
+        $voiceSendBudget = $isBurst ? 10 : count($voiceQueue);
+        $freshTtsUsed = 0;
+        $voiceSent = 0;
+        foreach ($voiceQueue as $bundle) {
+            if ($voiceSent >= $voiceSendBudget) {
+                break;
+            }
+            $lang = (string) ($bundle['lang'] ?? 'uz');
+            $allowFresh = !$isBurst && ($freshTtsUsed < $freshTtsBudget);
+            $generatedFresh = $this->trySendVoiceReminder(
+                $bundle['chat_id'],
+                $bundle['patient_name'],
+                $bundle['items'],
+                $lang,
+                (string) ($bundle['voice_gender'] ?? 'auto'),
+                $allowFresh
+            );
+            $voiceSent++;
+            if ($generatedFresh) {
+                $freshTtsUsed++;
             }
         }
 
@@ -265,25 +310,34 @@ final class ReminderScheduler
 
     /**
      * Best-effort neural AI voice message accompanying a reminder (never blocks or fails text delivery).
+     * Returns true if a fresh uncached TTS audio file had to be generated.
      *
      * @param array<int, array{title: string, dose_text?: string|null}> $items
      */
-    private function trySendVoiceReminder(int $chatId, string $patientName, array $items, string $lang, string $preferredGender): void
-    {
+    private function trySendVoiceReminder(
+        int $chatId,
+        string $patientName,
+        array $items,
+        string $lang,
+        string $preferredGender,
+        bool $allowFreshTts = true
+    ): bool {
         try {
             $resolvedLang = in_array($lang, ['uz', 'ru', 'en'], true) ? $lang : 'uz';
             $gender = in_array($preferredGender, ['male', 'female'], true)
                 ? $preferredGender
                 : $this->voiceService->detectGenderFromName($patientName);
             $script = $this->voiceService->buildCallScript($patientName, $items, $resolvedLang);
-            $audio = $this->voiceService->synthesizeNeuralAudio($script, $resolvedLang, $gender);
+            $audio = $this->voiceService->synthesizeNeuralAudio($script, $resolvedLang, $gender, null, $allowFreshTts);
             if ($audio !== null && is_file($audio['path'])) {
                 $title = $resolvedLang === 'ru' ? 'Напоминание о лекарстве' : ($resolvedLang === 'en' ? 'Medicine reminder' : 'Dori eslatmasi');
                 $this->telegram->sendAudio($chatId, $audio['path'], '', $title, 'Dori Vaqti AI');
+                return empty($audio['cached']);
             }
         } catch (Throwable $e) {
             error_log('[DoriBot] Voice reminder skipped: ' . $e->getMessage());
         }
+        return false;
     }
 
     /**
