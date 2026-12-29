@@ -9,7 +9,7 @@ declare(strict_types=1);
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="admin-web/src/styles/theme.css?v=4" />
+  <link rel="stylesheet" href="admin-web/src/styles/theme.css?v=5" />
   <style>
     .toast-banner {
       margin-bottom: 16px;
@@ -157,7 +157,7 @@ declare(strict_types=1);
     .iphone-scroll {
       flex: 1;
       overflow-y: auto;
-      padding: 6px 16px 104px;
+      padding: 6px 16px 124px;
       scrollbar-width: none;
     }
     .iphone-scroll::-webkit-scrollbar {
@@ -1040,9 +1040,18 @@ declare(strict_types=1);
         return;
       }
       document.getElementById('adminPassInput').value = '';
-      document.getElementById('adminLoginModal').style.display = 'flex';
+      document.getElementById('adminLoginModal').style.display = 'grid';
       setTimeout(() => document.getElementById('adminPassInput').focus(), 50);
     };
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const lm = document.getElementById('adminLoginModal');
+        const am = document.getElementById('addModal');
+        if (lm && lm.style.display !== 'none') lm.style.display = 'none';
+        if (am && am.style.display !== 'none') am.style.display = 'none';
+      }
+    });
 
     window.submitAdminLogin = async (ev) => {
       ev.preventDefault();
@@ -1106,9 +1115,12 @@ declare(strict_types=1);
 
     function renderBarChart(weekly, compact = false, lang = 'uz') {
       const map = WEEKDAY_I18N[lang] || WEEKDAY_I18N.uz;
-      return `<div class="bar-chart" style="${compact ? 'height:126px;gap:9px;' : ''}">${(weekly || []).map(w => `
-        <div class="bar-col" title="${esc(w.date)}: ${w.taken}/${w.total} (${w.rate}%)">
-          <div class="bar-track" style="${compact ? 'height:92px;max-width:28px;' : ''}"><div class="bar-fill" style="height:${Math.max(10, w.rate)}%"></div></div>
+      const days = (weekly && weekly.length > 0)
+        ? weekly
+        : ['Dush', 'Sesh', 'Chor', 'Pay', 'Jum', 'Shan', 'Yak'].map(l => ({ date: '', label: l, taken: 0, total: 0, rate: 0 }));
+      return `<div class="bar-chart" style="${compact ? 'height:126px;gap:9px;' : ''}">${days.map(w => `
+        <div class="bar-col" title="${esc(w.date ? `${w.date}: ${w.taken}/${w.total} (${w.rate}%)` : `${map[w.label] || w.label}: 0%`)}">
+          <div class="bar-track" style="${compact ? 'height:92px;max-width:28px;' : ''}"><div class="bar-fill" style="height:${w.rate > 0 ? Math.max(10, w.rate) : 6}%;${w.rate > 0 ? '' : 'opacity:0.28;'}"></div></div>
           <span class="bar-label" style="${compact ? 'font-size:10.5px;' : ''}">${esc(map[w.label] || w.label)}</span>
         </div>`).join('')}</div>`;
     }
@@ -1299,7 +1311,7 @@ declare(strict_types=1);
     }
 
     function renderMobileStage(k, users, meds, weekly, logs) {
-      const firstUser = users[0] || { id: 0, patient_name: 'Karim aka', lang: 'uz' };
+      const firstUser = users[0] || { id: 0, patient_name: 'Dori Vaqti', lang: 'uz' };
       const lang = getUserLang(firstUser);
       const t = I18N[lang];
       const initial = String(firstUser.patient_name || 'D').charAt(0).toUpperCase();
@@ -1493,7 +1505,7 @@ declare(strict_types=1);
                 <div class="iphone-topbar">
                   <button class="iphone-circle-btn" onclick="switchTab('overview')" title="Admin panel">${ICONS.close}</button>
                   <div style="font-weight:700;font-size:16px;color:var(--forest-900);">${t.reportsTitle}</div>
-                  <button class="iphone-circle-btn" onclick="showToast('${t.infoToast}')">${ICONS.info}</button>
+                  <button class="iphone-circle-btn" onclick="showToast('${t.infoToast}')" aria-label="Ma'lumot">${ICONS.info}</button>
                 </div>
 
                 <div class="phone-white-card" style="padding:18px;">
@@ -1501,7 +1513,7 @@ declare(strict_types=1);
                     <span style="font-size:12.5px;color:var(--ink-600);font-weight:600;">${t.confirmedToday}</span>
                     <div style="display:flex;align-items:center;gap:7px;">
                       <span style="font-size:11px;font-weight:600;color:var(--ink-600);">Auto-sync</span>
-                      <button class="ios-switch ${state.autoSync ? 'on' : ''}" onclick="toggleAutoSync()"><span></span></button>
+                      <button class="ios-switch ${state.autoSync ? 'on' : ''}" onclick="toggleAutoSync()" aria-label="Auto-sync"><span></span></button>
                     </div>
                   </div>
                   <div style="font-size:38px;font-weight:800;letter-spacing:-0.03em;margin:8px 0 10px;">${takenToday}${t.countUnit ? ' ' + t.countUnit : ''}</div>

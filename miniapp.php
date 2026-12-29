@@ -29,6 +29,8 @@ declare(strict_types=1);
         radial-gradient(ellipse 95% 24% at 15% 4%, rgba(255,255,255,0.92) 0%, rgba(255,255,255,0) 70%),
         radial-gradient(ellipse 80% 22% at 85% 6%, rgba(255,255,255,0.85) 0%, rgba(255,255,255,0) 68%),
         linear-gradient(180deg, #b8d7e9 0%, #dcebf0 190px, #eef4f1 340px, #edf3ef 100%);
+      max-width: 480px;
+      margin: 0 auto;
       padding: 14px 14px calc(98px + env(safe-area-inset-bottom, 0px));
     }
     .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 8px; }

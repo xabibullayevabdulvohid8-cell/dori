@@ -506,6 +506,8 @@ td {
   backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
+  justify-content: center;
+  align-items: center;
   z-index: 60;
   padding: 16px;
 }
