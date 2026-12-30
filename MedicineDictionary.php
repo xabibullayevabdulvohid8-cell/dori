@@ -17,8 +17,8 @@ final class MedicineDictionary
      */
     private const ENTRIES = [
         // Heart & blood pressure
-        ['Kardiomagnil', 'Кардиомагнил', 'kardiomagni', 'kardio magnil', 'kardiomagnyl', 'kardiomagnin', 'qardiomagnil', 'кардио магнил', 'кардиомагни'],
-        ['Aspirin', 'Аспирин', 'asperin', 'aspiryn', 'asprin', 'асперим', 'асприн'],
+        ['Kardiomagnil', 'Кардиомагнил', 'kardiomagni', 'kardiomani', 'kardiomagnili', 'kardio magnil', 'kardiomagnyl', 'kardiomagnin', 'qardiomagnil', 'кардио магнил', 'кардиомагни'],
+        ['Aspirin', 'Аспирин', 'asperin', 'aspiryn', 'asprin', 'asbiri', 'aspiri', 'asbirin', 'асперим', 'асприн'],
         ['Trombo ASS', 'Тромбо АСС', 'trombo ass', 'trombo as', 'tromboass', 'тромбо ас', 'тромбоасс'],
         ['Amlodipin', 'Амлодипин', 'amlodopin', 'amlodipin', 'amlodepin', 'амлодопин'],
         ['Bisoprolol', 'Бисопролол', 'bisoprol', 'bezoprolol', 'bisaprolol', 'бисапролол'],
@@ -92,14 +92,14 @@ final class MedicineDictionary
         ['Papazol', 'Папазол', 'papozol'],
 
         // Pain, fever, inflammation
-        ['Paratsetamol', 'Парацетамол', 'paratsiya tomon', 'paratsetamol', 'parasetamol', 'parasitamol', 'paratsitamol', 'parasetmol', 'paracetmol', 'paracetamol', 'парасетамол', 'парацитамол'],
+        ['Paratsetamol', 'Парацетамол', 'paratsiya tomon', 'politsiya tomon', 'politsiya mol', 'paradze tomon', 'paratsetamol', 'paratsetomol', 'paratsitomol', 'parasetamol', 'parasitamol', 'paratsitamol', 'parasetmol', 'paracetmol', 'paracetamol', 'парасетамол', 'парацитамол'],
         ['Ibuprofen', 'Ибупрофен', 'ibuprаfen', 'ibuprafen', 'iboprofen', 'ibuprofem', 'ибупрафен'],
         ['Ibuklin', 'Ибуклин', 'ibuklen', 'eboklin'],
         ['Nurofen', 'Нурофен', 'nurofin', 'nerofen'],
         ['Nimesil', 'Нимесил', 'nemesil', 'nimesel', 'nimisil', 'нимесел'],
         ['Nise', 'Найз', 'nayz', 'naiz', 'nayze'],
-        ['Analgin', 'Анальгин', 'analgen', 'anelgin'],
-        ['Tsitramon', 'Цитрамон', 'sitramon', 'tsitramon', 'citramon', 'ситрамон'],
+        ['Analgin', 'Анальгин', 'analgen', 'anelgin', 'analge', 'analgim'],
+        ['Tsitramon', 'Цитрамон', 'sitramon', 'tsitramon', 'tsitromon', 'sitramol', 'stramon', 'stramol', 'setramon', 'citramon', 'ситрамон'],
         ['Spazmalgon', 'Спазмалгон', 'spazmolyon', 'spazmolgon', 'spozmalgon'],
         ['Baralgin', 'Баралгин', 'baralgen'],
         ['Tempalgin', 'Темпалгин', 'tempalgen'],
@@ -108,9 +108,9 @@ final class MedicineDictionary
         ['Diklofenak', 'Диклофенак', 'diklafenak', 'diklofinak', 'diklofenok', 'диклафенак'],
         ['Movalis', 'Мовалис', 'mavalis', 'movales'],
         ['Panadol', 'Панадол', 'panodol', 'ponadol'],
-        ['Trimol', 'Тримол', 'tremol', 'trimul', 'tirimol', 'тирмол', 'тиримол'],
+        ['Trimol', 'Тримол', 'tremol', 'trimul', 'trimo', 'trimoli', 'tirimol', 'тирмол', 'тиримол', 'тримо'],
         ['Kyupen', 'Кюпен', 'kupen', 'kyupan'],
-        ['No-Shpa', 'Но-Шпа', 'no shpa', 'noshpa', 'nosh pa', 'но шпа', 'ношпа'],
+        ['No-Shpa', 'Но-Шпа', 'no shpa', 'noshpa', 'nosh pa', 'noshba', 'no shba', 'nosba', 'но шпа', 'ношпа'],
         ['Midokalm', 'Мидокалм', 'medokalm', 'midakalm'],
         ['Sirdalud', 'Сирдалуд', 'serdalud', 'sirdalut'],
         ['Deksametazon', 'Дексаметазон', 'deksometazon', 'diksametazon'],
@@ -217,7 +217,7 @@ final class MedicineDictionary
         ['Kagotsel', 'Кагоцел'],
 
         // Antibiotics & antivirals
-        ['Amoksitsillin', 'Амоксициллин', 'amoksisilin', 'amoksitsilin', 'amoxicillin', 'amoksetsilin', 'амоксисилин'],
+        ['Amoksitsillin', 'Амоксициллин', 'amoksisilin', 'amoksitsilin', 'amoksitsinlar', 'amoksitsin', 'amoksiklsiyalar', 'amoxicillin', 'amoksetsilin', 'амоксисилин'],
         ['Flemoksin', 'Флемоксин', 'flemoxin'],
         ['Klatsid', 'Клацид', 'klacid'],
         ['Sefazolin', 'Цефазолин', 'tsefazolin', 'cefazolin'],
@@ -620,25 +620,35 @@ final class MedicineDictionary
      * Finds the first exact known pharmacy medicine inside a free-form sentence (UZ Latin or RU Cyrillic).
      * Prefers 2-word names (e.g. "Vitamin D3", "Trombo ASS") over single-word matches.
      */
-    public static function findInText(string $text): ?string
+    public static function findInText(string $text, string $preferLang = ''): ?string
     {
         self::boot();
         $trimmed = trim($text);
         if ($trimmed === '') {
             return null;
         }
-        $isCyrillic = (bool) preg_match('/\p{Cyrillic}/u', $trimmed);
+        $useCyrillic = match ($preferLang) {
+            'ru' => true,
+            'uz', 'en' => false,
+            default => (bool) preg_match('/\p{Cyrillic}/u', $trimmed),
+        };
         $norm = self::normalizeKey($trimmed);
         if ($norm === '') {
             return null;
         }
         $tokens = array_values(array_filter(explode(' ', $norm), static fn (string $t): bool => $t !== ''));
 
-        // Prefer 2-word exact matches first (e.g. "vitamin d3", "no shpa", "trombo ass")
+        // Prefer 3-word and 2-word exact matches first (e.g. "politsiya tomon", "vitamin d3", "no shpa", "trombo ass")
+        for ($i = 0; $i < count($tokens) - 2; $i++) {
+            $tri = $tokens[$i] . ' ' . $tokens[$i + 1] . ' ' . $tokens[$i + 2];
+            if (isset(self::$exactMap[$tri])) {
+                return $useCyrillic ? self::$exactMap[$tri]['ru'] : self::$exactMap[$tri]['uz'];
+            }
+        }
         for ($i = 0; $i < count($tokens) - 1; $i++) {
             $pair = $tokens[$i] . ' ' . $tokens[$i + 1];
             if (isset(self::$exactMap[$pair])) {
-                return $isCyrillic ? self::$exactMap[$pair]['ru'] : self::$exactMap[$pair]['uz'];
+                return $useCyrillic ? self::$exactMap[$pair]['ru'] : self::$exactMap[$pair]['uz'];
             }
         }
         foreach ($tokens as $tok) {
@@ -646,7 +656,7 @@ final class MedicineDictionary
                 continue;
             }
             if (isset(self::$exactMap[$tok])) {
-                return $isCyrillic ? self::$exactMap[$tok]['ru'] : self::$exactMap[$tok]['uz'];
+                return $useCyrillic ? self::$exactMap[$tok]['ru'] : self::$exactMap[$tok]['uz'];
             }
         }
         return null;

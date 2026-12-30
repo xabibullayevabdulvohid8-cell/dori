@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+from concurrent.futures import ThreadPoolExecutor
+
 socket.setdefaulttimeout(8)
 
 
@@ -82,32 +84,58 @@ def main() -> int:
         with sr.AudioFile(wav_path) as source:
             audio_data = recognizer.record(source)
 
-        last_err = None
-        for bcp47 in lang_order:
+        def recognize_lang(bcp47: str):
             try:
                 raw = recognizer.recognize_google(audio_data, language=bcp47, show_all=True)
-                alternatives = []
+                alts = []
                 if isinstance(raw, dict):
                     for item in raw.get("alternative") or []:
                         t = (item.get("transcript") or "").strip()
-                        if t and t not in alternatives:
-                            alternatives.append(t)
+                        if t and t not in alts:
+                            alts.append(t)
                 elif isinstance(raw, str) and raw.strip():
-                    alternatives.append(raw.strip())
+                    alts.append(raw.strip())
+                return (bcp47, alts[:5], None if alts else f"Empty({bcp47})")
+            except sr.UnknownValueError:
+                return (bcp47, [], f"UnknownValueError({bcp47})")
+            except sr.RequestError as exc:
+                return (bcp47, [], f"RequestError({bcp47}): {exc}")
+
+        # For Uzbek voice notes, query uz-UZ AND ru-RU IN PARALLEL (zero extra wait!).
+        # uz-UZ keeps Uzbek schedule/commands; ru-RU accurately recognizes pharmacy drug names.
+        if lang_hint == "uz":
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_uz = pool.submit(recognize_lang, "uz-UZ")
+                f_ru = pool.submit(recognize_lang, "ru-RU")
+                _, uz_alts, uz_err = f_uz.result()
+                _, ru_alts, ru_err = f_ru.result()
+
+            if uz_alts or ru_alts:
+                primary_list = uz_alts if uz_alts else ru_alts
+                print(json.dumps({
+                    "text": primary_list[0],
+                    "alternatives": uz_alts[:5],
+                    "ru_alternatives": ru_alts[:5],
+                    "language": "uz" if uz_alts else "ru",
+                }, ensure_ascii=False))
+                return 0
+            last_err = f"{uz_err}; {ru_err}"
+        else:
+            last_err = None
+            for bcp47 in lang_order:
+                _, alternatives, err = recognize_lang(bcp47)
                 if alternatives:
                     print(json.dumps({
                         "text": alternatives[0],
                         "alternatives": alternatives[:5],
+                        "ru_alternatives": alternatives[:5] if bcp47.startswith("ru") else [],
                         "language": bcp47[:2],
                     }, ensure_ascii=False))
                     return 0
-                last_err = f"Empty({bcp47})"
-            except sr.UnknownValueError:
-                last_err = f"UnknownValueError({bcp47})"
-                continue
-            except sr.RequestError as exc:
-                print(f"Speech recognition request error ({bcp47}): {exc}", file=sys.stderr)
-                return 4
+                if err and err.startswith("RequestError"):
+                    print(err, file=sys.stderr)
+                    return 4
+                last_err = err
 
         print(f"Could not recognize speech: {last_err}", file=sys.stderr)
         return 5

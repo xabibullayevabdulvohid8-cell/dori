@@ -128,8 +128,10 @@ final class SpeechToTextService
         $decoded = json_decode(trim($stdout), true);
         if (is_array($decoded)) {
             $alts = is_array($decoded['alternatives'] ?? null) ? $decoded['alternatives'] : [];
+            $ruAlts = is_array($decoded['ru_alternatives'] ?? null) ? $decoded['ru_alternatives'] : [];
             $primary = trim((string) ($decoded['text'] ?? ($alts[0] ?? '')));
-            // If primary guess has no known medicine name, prefer an alternative hypothesis that matches a real medicine!
+
+            // 1) If primary guess has no known medicine name, prefer an alternative hypothesis that matches a real medicine!
             if ($primary !== '' && $alts !== [] && class_exists(MedicineDictionary::class) && !MedicineDictionary::hasKnownMedicine($primary)) {
                 foreach ($alts as $alt) {
                     $altStr = trim((string) $alt);
@@ -138,8 +140,35 @@ final class SpeechToTextService
                     }
                 }
             }
+
+            // 2) Cross-language medicine rescue for Uzbek voice input:
+            //    Google ru-RU recognizes Russian/international drug names ("Парацетамол", "Аспирин", "Амоксициллин", "Цитрамон")
+            //    far more accurately than uz-UZ, while uz-UZ keeps Uzbek schedule words ("har kuni ertalab 9:00").
+            if ($lang === 'uz' && $primary !== '' && $ruAlts !== [] && class_exists(MedicineDictionary::class)
+                && !MedicineDictionary::hasKnownMedicine($primary)
+                && !$this->looksLikeNonMedicineCommand($primary)
+            ) {
+                foreach ($ruAlts as $ruAlt) {
+                    $ruStr = trim((string) $ruAlt);
+                    if ($ruStr === '') {
+                        continue;
+                    }
+                    $rescued = MedicineDictionary::findInText($ruStr, 'uz');
+                    if ($rescued !== null) {
+                        $merged = $this->mergeRescuedMedicine($primary, $rescued);
+                        return $merged;
+                    }
+                }
+            }
+
             if ($primary !== '') {
                 return $primary;
+            }
+            if ($ruAlts !== []) {
+                $firstRu = trim((string) $ruAlts[0]);
+                if ($firstRu !== '') {
+                    return $firstRu;
+                }
             }
         }
 
@@ -149,6 +178,37 @@ final class SpeechToTextService
         }
 
         return $text;
+    }
+
+    /**
+     * Guards clear non-medicine Uzbek voice commands (clear chat, symptoms, greetings, yes/no)
+     * from ever being rewritten by the Russian drug-name rescue pass.
+     */
+    private function looksLikeNonMedicineCommand(string $text): bool
+    {
+        $lower = mb_strtolower(trim($text), 'UTF-8');
+        $lower = str_replace(['‘', '’', 'ʻ', 'ʼ', '`'], "'", $lower);
+        if (in_array($lower, ['ha', 'xa', "yo'q", 'yoq', 'bekor', 'bekor qil', 'ichdim', 'ichmayman'], true)) {
+            return true;
+        }
+        return preg_match('/(?:chat\w*|chot\w*|tozal\w*|o\'?ch[ia]?r\w*|yozishma\w*|tarix\w*|grip\w*|gir[ie][bp]\w*|isitma\w*|istima\w*|shamol\w*|shomol\w*|yo\'?tal\w*|tomoq\w*|boshim|qornim|tishim|belim|yuragim|qayt\s+qil|qus\w*|salom\b|assalom|nima\s+gap|kim\s+yarat|rahmat|raxmat|latifa|zerik|ichdim|ichmadim|103)/u', $lower) === 1;
+    }
+
+    /**
+     * Preserves Uzbek schedule words from the uz-UZ transcript while injecting the accurately
+     * recognized canonical pharmacy medicine name from ru-RU.
+     */
+    private function mergeRescuedMedicine(string $uzText, string $canonicalMed): string
+    {
+        $hasSchedule = preg_match('/\d{1,2}[:.]\d{2}|\b(?:har|kuni|ertalab|tushda|kechqurun|kechasi|soat|dush\w*|sesh\w*|chorsh\w*|paysh\w*|juma|shanba|yaksh\w*|toq|juft|dam\s+olish|kun\b|hafta\w*|oy\w*|muntazam|mahal|marta|ovqat\w*|tabletka|kapsula|dona)\b/ui', $uzText) === 1;
+        if (!$hasSchedule) {
+            return $canonicalMed;
+        }
+        // Keep the schedule suffix starting at the first recognized Uzbek schedule token
+        if (preg_match('/((?:\b(?:har|dush\w*|sesh\w*|chorsh\w*|paysh\w*|juma|shanba|yaksh\w*|toq|juft|dam\s+olish|ertalab|tushda|kechqurun|kechasi|soat|ovqat\w*|kuniga|muntazam|\d{1,2}[:.]\d{2})\b).*)$/ui', $uzText, $m) === 1) {
+            return $canonicalMed . ' ' . trim($m[1]);
+        }
+        return $canonicalMed . ' ' . $uzText;
     }
 
     private function hasLocalFallback(): bool
