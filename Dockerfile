@@ -34,7 +34,8 @@ RUN mkdir -p /app/src /app/database /app/deploy /app/admin-web/src/styles /app/s
     && for f in DEPLOY.md doribot.service; do \
          if [ -f "/app/$f" ] && [ ! -f "/app/deploy/$f" ]; then mv "/app/$f" "/app/deploy/$f"; fi; \
        done \
-    && chmod -R 775 /app/storage
+    && chmod -R 775 /app/storage \
+    && (curl -fsSL -o /app/DoriVaqti.apk "https://github.com/xabibullayevabdulvohid8-cell/dori/releases/download/v1.0-apk/DoriVaqti.apk" || true)
 
 EXPOSE 8080
 

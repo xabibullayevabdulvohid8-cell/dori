@@ -47,6 +47,10 @@ try {
         ['command' => 'cancel', 'description' => 'Joriy amalni bekor qilish'],
     ]);
     $miniAppUrl = trim(\DoriBot\Env::get('MINIAPP_URL', ''));
+    // Always prefer the instant zero-black-screen GitHub Pages loader over the raw Render wake URL
+    if ($miniAppUrl === '' || $miniAppUrl === 'https://dori-907b.onrender.com/miniapp.php') {
+        $miniAppUrl = 'https://xabibullayevabdulvohid8-cell.github.io/dori/';
+    }
     if (str_starts_with($miniAppUrl, 'https://')) {
         $telegram->request('setChatMenuButton', [
             'menu_button' => [

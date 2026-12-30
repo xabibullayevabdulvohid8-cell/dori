@@ -52,6 +52,21 @@ if (preg_match('/\.(sqlite|sqlite-wal|sqlite-shm|sql|env|log|bat|py|md|yml|yaml|
     exit;
 }
 
+// Serve Android APK with proper MIME type & download header (fallback to GitHub Release if missing)
+if ($lowerPath === '/dorivaqti.apk' || $lowerPath === '/apk' || $lowerPath === '/download/dorivaqti.apk') {
+    $apkFile = __DIR__ . '/DoriVaqti.apk';
+    if (is_file($apkFile) && filesize($apkFile) > 102400) {
+        header('Content-Type: application/vnd.android.package-archive');
+        header('Content-Disposition: attachment; filename="DoriVaqti.apk"');
+        header('Content-Length: ' . filesize($apkFile));
+        header('Cache-Control: public, max-age=3600');
+        readfile($apkFile);
+        exit;
+    }
+    header('Location: https://github.com/xabibullayevabdulvohid8-cell/dori/releases/download/v1.0-apk/DoriVaqti.apk', true, 302);
+    exit;
+}
+
 $fullPath = __DIR__ . $decoded;
 if ($decoded !== '/' && is_file($fullPath)) {
     return false; // Let built-in server serve safe static assets (CSS/JS/images) and api.php/index.php
