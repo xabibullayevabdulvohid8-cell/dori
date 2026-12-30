@@ -68,7 +68,7 @@ final class ApiController
                 $route === 'admin/scheduler/run' && $method === 'POST' => $this->runSchedulerNow(),
 
                 // Mobile / Patient endpoints (strictly isolated via Authorization: Bearer <auth_token>)
-                $route === 'patient/dashboard' && $method === 'GET' => $this->patientDashboard($this->resolveEffectivePatientId((int) ($_GET['user_id'] ?? 0), true)),
+                $route === 'patient/dashboard' && $method === 'GET' => $this->patientDashboard($this->resolveOptionalPatientId()),
                 $route === 'patient/register' && $method === 'POST' => $this->registerPatient($input),
                 $route === 'patient/language' && $method === 'POST' => $this->updateUserLanguage($input),
                 $route === 'patient/profile' && $method === 'POST' => $this->updateUserProfile($input),
@@ -77,7 +77,7 @@ final class ApiController
                 $route === 'patient/medications/stock' && $method === 'POST' => $this->updateMedicationStock($input, true),
                 $route === 'patient/medications/delete' && $method === 'POST' => $this->deleteMedication($input, true),
                 $route === 'patient/ack' && $method === 'POST' => $this->ackReminder($input, true),
-                $route === 'patient/test-reminder' && $method === 'POST' => $this->sendTestReminder($input),
+                $route === 'patient/test-reminder' && $method === 'POST' => $this->sendTestReminder($input, true),
                 $route === 'patient/ai-call' && $method === 'POST' => $this->triggerAiCall($input),
                 $route === 'patient/voice-parse' && $method === 'POST' => $this->parseVoiceRecipe($input),
                 $route === 'tts/audio' && $method === 'GET' => $this->streamTtsAudio((string) ($_GET['id'] ?? '')),
@@ -434,13 +434,20 @@ SQL;
      */
     private function patientDashboard(int $userId): array
     {
-        if ($userId > 0) {
-            $stmt = $this->pdo->prepare('SELECT * FROM users WHERE id = :id');
-            $stmt->execute([':id' => $userId]);
-            $user = $stmt->fetch();
-        } else {
-            $user = $this->pdo->query('SELECT * FROM users ORDER BY id ASC LIMIT 1')->fetch();
+        // Strictly NEVER leak another user's profile when unauthenticated ($userId <= 0)
+        if ($userId <= 0) {
+            return [
+                'ok' => true,
+                'user' => null,
+                'medications' => [],
+                'today_slots' => [],
+                'weekly_chart' => [],
+                'adherence_rate' => 0,
+            ];
         }
+        $stmt = $this->pdo->prepare('SELECT * FROM users WHERE id = :id');
+        $stmt->execute([':id' => $userId]);
+        $user = $stmt->fetch();
 
         if (!$user) {
             return [
@@ -706,10 +713,12 @@ SQL;
 
         $authToken = null;
         if ($userId > 0) {
+            // Strictly require valid Bearer auth_token to update an existing profile (prevents account takeover & token theft!)
             $authUid = $this->resolveBearerUserId();
-            if ($authUid !== null) {
-                $userId = $authUid; // Token holder can only edit their own profile
+            if ($authUid === null) {
+                throw new ApiHttpException('Profilni o‘zgartirish uchun autentifikatsiya talab qilinadi.', 401);
             }
+            $userId = $authUid; // Always locked strictly to token owner
             $upd = $this->pdo->prepare(
                 'UPDATE users SET first_name = :fn, last_name = :ln, patient_name = :pn, phone = :ph, lang = :lang, voice_gender = :vg, updated_at = :now WHERE id = :id'
             );
@@ -775,14 +784,10 @@ SQL;
      */
     private function triggerAiCall(array $input): array
     {
-        $userId = $this->resolveEffectivePatientId((int) ($input['user_id'] ?? 0), true);
-        if ($userId > 0) {
-            $stmt = $this->pdo->prepare('SELECT * FROM users WHERE id = :id');
-            $stmt->execute([':id' => $userId]);
-            $user = $stmt->fetch();
-        } else {
-            $user = $this->pdo->query('SELECT * FROM users ORDER BY id ASC LIMIT 1')->fetch();
-        }
+        $userId = $this->resolveEffectivePatientId((int) ($input['user_id'] ?? 0), false);
+        $stmt = $this->pdo->prepare('SELECT * FROM users WHERE id = :id');
+        $stmt->execute([':id' => $userId]);
+        $user = $stmt->fetch();
 
         if (!$user) {
             throw new ApiHttpException('Foydalanuvchi topilmadi', 404);
@@ -926,16 +931,9 @@ SQL;
      */
     private function updateUserLanguage(array $input): array
     {
-        $userId = $this->resolveEffectivePatientId((int) ($input['user_id'] ?? 0), true);
+        $userId = $this->resolveEffectivePatientId((int) ($input['user_id'] ?? 0), false);
         $rawLang = (string) ($input['lang'] ?? 'uz');
         $lang = in_array($rawLang, ['uz', 'ru', 'en'], true) ? $rawLang : 'uz';
-
-        if ($userId <= 0) {
-            $userId = (int) $this->pdo->query('SELECT id FROM users ORDER BY id ASC LIMIT 1')->fetchColumn();
-        }
-        if ($userId <= 0) {
-            throw new ApiHttpException('User not found', 404);
-        }
 
         $upd = $this->pdo->prepare('UPDATE users SET lang = :l, updated_at = :now WHERE id = :id');
         $upd->execute([':l' => $lang, ':now' => Support::nowUtc(), ':id' => $userId]);
@@ -993,19 +991,27 @@ SQL;
         return (int) $uid;
     }
 
+    /**
+     * Returns authenticated patient ID if a valid Bearer token is present, otherwise 0
+     * (NEVER trusts client-supplied user_id without auth).
+     */
+    private function resolveOptionalPatientId(): int
+    {
+        $authUid = $this->resolveBearerUserId();
+        return $authUid ?? 0;
+    }
+
     private function resolveEffectivePatientId(int $requestedUserId, bool $allowFallback): int
     {
         $authUid = $this->resolveBearerUserId();
         if ($authUid !== null) {
             return $authUid; // Always strictly locked to the authenticated owner
         }
-        if ($requestedUserId > 0) {
+        // Admin with a valid admin token may operate on a requested user_id
+        if ($requestedUserId > 0 && $this->isValidAdminRequest() && (trim(Env::get('ADMIN_API_TOKEN', '')) !== '' || trim(Env::get('ADMIN_PASSWORD', '')) !== '')) {
             return $requestedUserId;
         }
-        if (!$allowFallback) {
-            throw new ApiHttpException('Authentication required', 401);
-        }
-        return 0;
+        throw new ApiHttpException('Authentication required', 401);
     }
 
     private function createMedication(array $input, bool $isPatientRoute = false): array
@@ -1075,7 +1081,7 @@ SQL;
         if ($medId <= 0) {
             throw new ApiHttpException('medication_id required', 422);
         }
-        $authUid = $enforceOwner ? $this->resolveBearerUserId() : null;
+        $authUid = $enforceOwner ? $this->resolveEffectivePatientId((int) ($input['user_id'] ?? 0), false) : null;
         if ($authUid !== null) {
             $stmt = $this->pdo->prepare('SELECT is_active FROM medications WHERE id = :id AND user_id = :uid');
             $stmt->execute([':id' => $medId, ':uid' => $authUid]);
@@ -1088,8 +1094,13 @@ SQL;
             throw new ApiHttpException('Medication not found', 404);
         }
         $next = ((int) $cur === 1) ? 0 : 1;
-        $upd = $this->pdo->prepare('UPDATE medications SET is_active = :a, updated_at = :now WHERE id = :id');
-        $upd->execute([':a' => $next, ':now' => Support::nowUtc(), ':id' => $medId]);
+        if ($authUid !== null) {
+            $upd = $this->pdo->prepare('UPDATE medications SET is_active = :a, updated_at = :now WHERE id = :id AND user_id = :uid');
+            $upd->execute([':a' => $next, ':now' => Support::nowUtc(), ':id' => $medId, ':uid' => $authUid]);
+        } else {
+            $upd = $this->pdo->prepare('UPDATE medications SET is_active = :a, updated_at = :now WHERE id = :id');
+            $upd->execute([':a' => $next, ':now' => Support::nowUtc(), ':id' => $medId]);
+        }
 
         return ['ok' => true, 'is_active' => $next === 1];
     }
@@ -1108,10 +1119,13 @@ SQL;
         $stockCount = ($rawStock !== null && $rawStock !== '' && is_numeric($rawStock))
             ? max(0, (int) $rawStock)
             : null;
-        $authUid = $enforceOwner ? $this->resolveBearerUserId() : null;
+        $authUid = $enforceOwner ? $this->resolveEffectivePatientId((int) ($input['user_id'] ?? 0), false) : null;
         if ($authUid !== null) {
             $upd = $this->pdo->prepare('UPDATE medications SET stock_count = :sc, updated_at = :now WHERE id = :id AND user_id = :uid');
             $upd->execute([':sc' => $stockCount, ':now' => Support::nowUtc(), ':id' => $medId, ':uid' => $authUid]);
+            if ($upd->rowCount() === 0) {
+                throw new ApiHttpException('Medication not found', 404);
+            }
         } else {
             $upd = $this->pdo->prepare('UPDATE medications SET stock_count = :sc, updated_at = :now WHERE id = :id');
             $upd->execute([':sc' => $stockCount, ':now' => Support::nowUtc(), ':id' => $medId]);
@@ -1130,10 +1144,13 @@ SQL;
         if ($medId <= 0) {
             throw new ApiHttpException('medication_id required', 422);
         }
-        $authUid = $enforceOwner ? $this->resolveBearerUserId() : null;
+        $authUid = $enforceOwner ? $this->resolveEffectivePatientId((int) ($input['user_id'] ?? 0), false) : null;
         if ($authUid !== null) {
             $stmt = $this->pdo->prepare('DELETE FROM medications WHERE id = :id AND user_id = :uid');
             $stmt->execute([':id' => $medId, ':uid' => $authUid]);
+            if ($stmt->rowCount() === 0) {
+                throw new ApiHttpException('Medication not found', 404);
+            }
         } else {
             $stmt = $this->pdo->prepare('DELETE FROM medications WHERE id = :id');
             $stmt->execute([':id' => $medId]);
@@ -1157,7 +1174,7 @@ SQL;
         $nextRetry = $action === 'snoozed' ? gmdate('Y-m-d H:i:s', time() + 600) : null;
         $confirmed = $action === 'snoozed' ? null : $now;
 
-        $authUid = $enforceOwner ? $this->resolveBearerUserId() : null;
+        $authUid = $enforceOwner ? $this->resolveEffectivePatientId((int) ($input['user_id'] ?? 0), false) : null;
         if ($authUid !== null) {
             $logStmt = $this->pdo->prepare('SELECT user_id, status, medications_snapshot FROM reminder_logs WHERE id = :id AND user_id = :uid');
             $logStmt->execute([':id' => $logId, ':uid' => $authUid]);
@@ -1171,7 +1188,8 @@ SQL;
         }
 
         $upd = $this->pdo->prepare(
-            'UPDATE reminder_logs SET status = :st, next_retry_at_utc = :nr, confirmed_at_utc = :ca, updated_at_utc = :u WHERE id = :id'
+            "UPDATE reminder_logs SET status = :st, next_retry_at_utc = :nr, confirmed_at_utc = :ca, updated_at_utc = :u
+             WHERE id = :id AND user_id = :uid AND status <> 'taken'"
         );
         $upd->execute([
             ':st' => $action,
@@ -1179,10 +1197,11 @@ SQL;
             ':ca' => $confirmed,
             ':u' => $now,
             ':id' => $logId,
+            ':uid' => (int) $existingLog['user_id'],
         ]);
 
         $lowAlerts = [];
-        if ($action === 'taken' && (string) $existingLog['status'] !== 'taken') {
+        if ($action === 'taken' && $upd->rowCount() > 0) {
             $snapshot = json_decode((string) $existingLog['medications_snapshot'], true);
             $lowAlerts = Support::decrementStockFromSnapshot(
                 $this->pdo,
@@ -1198,9 +1217,11 @@ SQL;
      * @param array<string, mixed> $input
      * @return array<string, mixed>
      */
-    private function sendTestReminder(array $input): array
+    private function sendTestReminder(array $input, bool $enforceOwner = false): array
     {
-        $userId = (int) ($input['user_id'] ?? 0);
+        $userId = $enforceOwner
+            ? $this->resolveEffectivePatientId((int) ($input['user_id'] ?? 0), false)
+            : (int) ($input['user_id'] ?? 0);
         $stmt = $this->pdo->prepare('SELECT * FROM users WHERE id = :id');
         $stmt->execute([':id' => $userId]);
         $user = $stmt->fetch();
@@ -1359,7 +1380,7 @@ SQL;
             $fullName = trim(((string) ($verified['first_name'] ?? '')) . ' ' . ((string) ($verified['last_name'] ?? '')));
             $ins = $this->pdo->prepare(
                 'INSERT INTO users (telegram_chat_id, telegram_username, patient_name, first_name, last_name, timezone, is_active, last_seen_at, created_at, updated_at)
-                 VALUES (:cid, :uname, :pname, :fn, :ln, :tz, 1, :now, :now, :now)'
+                 VALUES (:cid, :uname, :pname, :fn, :ln, :tz, 1, :seen, :created, :updated)'
             );
             $ins->execute([
                 ':cid' => $chatId,
@@ -1368,7 +1389,9 @@ SQL;
                 ':fn' => $verified['first_name'],
                 ':ln' => $verified['last_name'],
                 ':tz' => $this->defaultTimezone,
-                ':now' => $now,
+                ':seen' => $now,
+                ':created' => $now,
+                ':updated' => $now,
             ]);
             $stmt->execute([':cid' => $chatId]);
             return (array) $stmt->fetch();
@@ -1446,7 +1469,7 @@ SQL;
         try {
             $stmt = $this->pdo->prepare(
                 'INSERT INTO medications (user_id, title, dose_text, weekdays_csv, stock_count, course_days, end_date, is_active, created_at, updated_at)
-                 VALUES (:uid, :title, :dose, :days, :stock, :cdays, :edate, 1, :now, :now)'
+                 VALUES (:uid, :title, :dose, :days, :stock, :cdays, :edate, 1, :created, :updated)'
             );
             $stmt->execute([
                 ':uid' => $uid,
@@ -1456,7 +1479,8 @@ SQL;
                 ':stock' => $stockCount,
                 ':cdays' => $courseDays,
                 ':edate' => $endDate,
-                ':now' => $now,
+                ':created' => $now,
+                ':updated' => $now,
             ]);
             $medId = (int) $this->pdo->lastInsertId();
             $tStmt = $this->pdo->prepare('INSERT INTO medication_times (medication_id, time_local) VALUES (:mid, :t)');
@@ -1706,8 +1730,8 @@ SQL;
         $status = $action === 'taken' ? 'taken' : 'skipped';
         $now = Support::nowUtc();
         $this->pdo->prepare(
-            'UPDATE reminder_logs SET status = :st, next_retry_at_utc = NULL, confirmed_at_utc = :now, updated_at_utc = :now WHERE id = :id AND user_id = :uid'
-        )->execute([':st' => $status, ':now' => $now, ':id' => $logId, ':uid' => (int) $user['id']]);
+            'UPDATE reminder_logs SET status = :st, next_retry_at_utc = NULL, confirmed_at_utc = :confirmed, updated_at_utc = :updated WHERE id = :id AND user_id = :uid'
+        )->execute([':st' => $status, ':confirmed' => $now, ':updated' => $now, ':id' => $logId, ':uid' => (int) $user['id']]);
 
         // Prevent double stock decrement if user taps "Ichdim" twice
         if ($status === 'taken' && !$wasTaken) {

@@ -733,7 +733,7 @@ final class BotHandler
                         foreach ($parsed as $t) {
                             $ins->execute([':mid' => $medId, ':t' => $t]);
                         }
-                        $this->pdo->prepare('UPDATE medications SET updated_at = :now WHERE id = :id')->execute([':now' => Support::nowUtc(), ':id' => $medId]);
+                        $this->pdo->prepare('UPDATE medications SET updated_at = :now WHERE id = :id AND user_id = :uid')->execute([':now' => Support::nowUtc(), ':id' => $medId, ':uid' => (int) $user['id']]);
                     }
                 }
                 $this->clearState($chatId);
@@ -1506,8 +1506,8 @@ final class BotHandler
         }
 
         $nextActive = ((int) $med['is_active'] === 1) ? 0 : 1;
-        $upd = $this->pdo->prepare('UPDATE medications SET is_active = :active, updated_at = :now WHERE id = :id');
-        $upd->execute([':active' => $nextActive, ':now' => Support::nowUtc(), ':id' => $medId]);
+        $upd = $this->pdo->prepare('UPDATE medications SET is_active = :active, updated_at = :now WHERE id = :id AND user_id = :uid');
+        $upd->execute([':active' => $nextActive, ':now' => Support::nowUtc(), ':id' => $medId, ':uid' => (int) $user['id']]);
         $med['is_active'] = $nextActive;
 
         $msg = $nextActive === 1
@@ -1537,8 +1537,8 @@ final class BotHandler
         }
 
         $nextStock = max(0, (int) ($med['stock_count'] ?? 0) + $delta);
-        $upd = $this->pdo->prepare('UPDATE medications SET stock_count = :sc, updated_at = :now WHERE id = :id');
-        $upd->execute([':sc' => $nextStock, ':now' => Support::nowUtc(), ':id' => $medId]);
+        $upd = $this->pdo->prepare('UPDATE medications SET stock_count = :sc, updated_at = :now WHERE id = :id AND user_id = :uid');
+        $upd->execute([':sc' => $nextStock, ':now' => Support::nowUtc(), ':id' => $medId, ':uid' => (int) $user['id']]);
         $med['stock_count'] = $nextStock;
 
         $toast = $lang === 'ru'

@@ -1081,6 +1081,10 @@ declare(strict_types=1);
       if (body) opts.body = JSON.stringify(body);
       const res = await fetch(`api.php?route=${encodeURIComponent(route)}`, opts);
       const json = await res.json();
+      if (res.status === 401 && route.startsWith('patient/') && patientToken && !route.startsWith('patient/register')) {
+        // Stale token (e.g. after DB reset) — clear it cleanly so user never gets stuck
+        localStorage.removeItem('dori_patient_token');
+      }
       if (!res.ok || json.ok === false) throw new Error(json.error || `HTTP ${res.status}`);
       return json;
     }
