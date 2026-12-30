@@ -45,7 +45,7 @@ final class ApiController
             $result = match (true) {
                 $route === 'admin/login' && $method === 'POST' => $this->adminLogin($input),
                 $route === 'admin/session' && $method === 'GET' => ['ok' => true, 'is_admin' => $this->isValidAdminRequest()],
-                $route === 'health' && $method === 'GET' => [
+                $route === 'health' && ($method === 'GET' || $method === 'HEAD') => [
                     'status' => 'ok',
                     'bot' => '@dori_time_bot',
                     'timezone' => $this->defaultTimezone,
@@ -1735,6 +1735,9 @@ SQL;
     private function jsonResponse(array $payload, int $status): void
     {
         http_response_code($status);
+        if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'HEAD') {
+            return;
+        }
         echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 }
